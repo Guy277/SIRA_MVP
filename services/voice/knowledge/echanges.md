@@ -23,4 +23,11 @@ Avec plaisir ! Bonne route.
 ## echanges.ca-va
 ? Ça va ?
 ? Comment tu vas ?
+? Comment ça va ?
+? Tu vas bien ?
+? Ça va et toi ?
+? Je vais bien et toi ?
+? Je vais bien, et toi ?
+? Moi ça va, et toi ?
+? Et toi ?
 Ça va bien, merci ! On va où aujourd'hui ?

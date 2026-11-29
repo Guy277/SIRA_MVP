@@ -53,12 +53,17 @@ OTHER_REPLIES = {
     "reroute": "D'accord, je recalcule un autre passage depuis ta position.",
     "ask_nearby_landmark": "Je te montre les repères autour de toi sur la carte.",
     "voice_help": "Je peux te trouver un trajet, te dire le prix, la durée, ou où prendre ton gbaka, ton wôrô-wôrô ou ton bus. Dis par exemple : je vais au Plateau.",
-    "confirm": "C'est noté.",
+    # « oui » sans question en attente : rien n'est retenu, on ne dit donc pas « C'est noté » (vu le 2026-11-29).
+    "confirm": "D'accord ! Dis-moi où tu veux aller, je te trouve le trajet.",
     "out_of_scope": "Je suis SIRA, je t'aide pour tes déplacements à Abidjan. Dis-moi où tu veux aller.",
 }
 # Ce que SIRA dit souvent, mot pour mot : sa voix est préparée au démarrage du service (main.py).
 FIXED_REPLIES = (NOTHING_HEARD, PLACE_AGAIN, WHERE_TO, STOP_NEEDS_DESTINATION, NO_MATCHING_TRIP, DEFAULT_REPLY,
                  *(q for q in QUESTIONS.values() if "{" not in q), *OTHER_REPLIES.values())
+# Réponse courte à « Tu veux aller où ? » qui ressemble à un lieu sans être sûre (« Gonzaque » → Gonzagueville, 89,5) :
+# SIRA propose ce lieu et attend le « oui » avant de calculer. En dessous de ce score, il ne propose rien (choix du
+# 2026-11-29, au-dessus du bruit des mots courants ; à revoir avec de vraies réponses de voyageurs).
+GUESS_MIN_SCORE = 80.0
 # Un lieu dit seul (« Cocody ! ») classé dans ces intentions veut dire « je vais là ».
 PLACE_ALONE_INTENTS = {"confirm", "out_of_scope", "voice_help"}
 # Raisons qui disent qu'une phrase a peut-être été mal entendue : elle repasse alors par Whisper (main.py).
@@ -273,6 +278,25 @@ class VoiceDialog:
             return None if reason else self._point(info)
         return None
 
+    def _guessed_place(self, text: str) -> tuple[dict | None, str | None]:
+        """Réponse courte qui ressemble à un lieu : (lieu, question à poser), ou (lieu, None) s'il est sûr.
+        « Gonzaque » → (Gonzagueville, « … Tu veux dire Gonzagueville ? »). (None, None) si rien n'approche."""
+        clean = text.strip(" .,!?;:")
+        if not clean or len(clean.split()) > 4 or norm(clean) in YES_NO:
+            return None, None
+        matches = self.resolver.resolve(clean)
+        if not matches or matches[0].score < GUESS_MIN_SCORE or matches[0].lat is None:
+            return None, None
+        top = matches[0]
+        point = {"lat": top.lat, "lon": top.lon, "name": top.canonical}
+        reason = self.resolver.decide(matches, self.place_threshold, self.place_margin)
+        if reason is None:
+            return point, None
+        others = [m.canonical for m in matches[1:3] if not same_name(m.canonical, top.canonical)][:1]
+        if reason == "ambiguous_place" and others:
+            return point, QUESTIONS["ambiguous_place"].format(cand=f"{top.canonical} ou {others[0]}")
+        return point, QUESTIONS["low_place_confidence"].format(cand=top.canonical)
+
     def needs_better_hearing(self, text: str, position: dict | None = None, places: list | None = None) -> bool:
         """La transcription rapide (Parakeet) a-t-elle pu mal entendre ? Oui quand un lieu ou l'intention ne sont pas
         sûrs, ou qu'un trajet n'a pas de destination (« je vais à Jami ») : la phrase repasse alors par Whisper."""
@@ -310,12 +334,32 @@ class VoiceDialog:
                 if origin:
                     return self._plan(u, dict(pending, origin=origin), prefix="D'accord. ")
             if not pending.get("destination") and u.intent not in ROUTE_INTENTS:
-                destination = self._answered_place(u, text, ("destination", "place"))
+                destination, question = self._answered_place(u, text, ("destination", "place")), None
+                if not destination:
+                    destination, question = self._guessed_place(text)
                 if destination:
                     fixed = dict(pending, destination=destination)
                     fixed["origin"] = fixed.get("origin") or _position_point(position)
+                    if question:  # « Gonzaque » : « Tu veux dire Gonzagueville ? », le « oui » lance le calcul
+                        return self._reply(u, question, context={"pending_request": fixed})
                     if fixed["origin"]:
                         return self._plan(u, fixed, prefix="D'accord. ")
+                    # Sans position : la destination est gardée, on demande le départ (avant : « C'est noté », rien gardé).
+                    return self._reply(u, f"D'accord, pour aller {sira().a(destination['name'])}. {QUESTIONS['missing_origin']}",
+                                       context={"pending_request": fixed})
+        # « Dis-moi comment m'y rendre » : le lieu déjà donné reste la destination, au lieu de redemander.
+        if pending and pending.get("destination") and u.intent in NEEDS_DESTINATION and "missing_destination" in u.reasons:
+            fixed = dict(pending)
+            preference = (u.journey_request or {}).get("preference", "balanced")
+            if preference != "balanced":
+                fixed["preference"] = preference
+            fixed["origin"] = fixed.get("origin") or (u.journey_request or {}).get("origin") or _position_point(position)
+            if fixed["origin"]:
+                return self._plan(u, fixed, prefix="D'accord. ")
+            return self._reply(u, QUESTIONS["missing_origin"], context={"pending_request": fixed})
+        # « Oui » à « Tu veux dire Gonzagueville ? » sans position connue : il ne manque plus que le départ.
+        if pending and pending.get("destination") and not pending.get("origin") and yes_no(text) == "yes":
+            return self._reply(u, QUESTIONS["missing_origin"], context={"pending_request": pending})
         # « Tu veux dire Gare Sud ou Gare Nord ? » → « Gare Nord » : c'est ce lieu-là, pas un « oui ».
         if pending and pending.get("destination") and pending.get("origin") and u.intent not in ROUTE_INTENTS | {"deny"}:
             chosen = self._answered_place(u, text, ("destination", "place"))
@@ -336,7 +380,8 @@ class VoiceDialog:
             if pending and "destination" in u.places and not u.places["destination"]["reason"]:
                 fixed = dict(pending, destination=self._point(u.places["destination"]))
                 return self._plan(u, fixed, prefix="D'accord. ")
-            return self._reply(u, WHERE_TO, context={"pending_request": pending} if pending else None)
+            # « Non » à « Tu veux dire Gonzagueville ? » : le lieu proposé est oublié, le reste (budget…) est gardé.
+            return self._reply(u, WHERE_TO, context={"pending_request": {**pending, "destination": None}} if pending else None)
 
         # CamemBERT hésite et la FAQ ne ressemble que de loin à la phrase : le LLM juge d'abord (vu le 2026-11-09 :
         # « C'est où ? C'est à Koumassi. » → fiche du bateau-bus à 0,70). Il peut lui-même chercher la bonne fiche.
@@ -350,6 +395,8 @@ class VoiceDialog:
         # FAQ et questions sur le trajet en cours (« c'est quoi un gbaka ? », « je descends où ? »)
         answered = self._knowledge_reply(u, text, position, trip)
         if answered:
+            if pending and not answered.get("context"):  # « ça va ? » au milieu : le budget et le lieu restent gardés
+                answered["context"] = {"pending_request": pending}
             return answered
 
         if u.intent != "voice_help" and not u.places.get("destination") and _HELP.search(norm(text)):
@@ -368,10 +415,16 @@ class VoiceDialog:
                 if dest and dest.get("match") and not pending_request.get("destination") and dest["match"].get("lat") is not None:
                     pending_request["destination"] = {"lat": dest["match"]["lat"], "lon": dest["match"]["lon"],
                                                       "name": dest["match"]["canonical"]}
-                return self._reply(u, u.question, context={"pending_request": pending_request})
+                question = _ask_destination(pending_request) if u.question == QUESTIONS["missing_destination"] else u.question
+                return self._reply(u, question, context={"pending_request": pending_request})
             if u.intent in ("find_stop", "ask_transfer") and not u.journey_request.get("destination"):
                 return self._reply(u, STOP_NEEDS_DESTINATION)
             return self._plan(u, u.journey_request)
+
+        # « Tu veux aller où ? » attend encore sa réponse : on la repose, la demande gardée (budget, préférence), au lieu
+        # d'un « C'est noté » qui ne retenait rien (vu le 2026-11-29 avec « Gonzaque »).
+        if pending and not pending.get("destination"):
+            return self._reply(u, _ask_again(text), context={"pending_request": pending})
 
         if u.intent == "out_of_scope":  # hors sujet : refus poli, sans faire répéter
             return self._reply(u, self._other_intent_reply(u), kind="info")
@@ -665,6 +718,24 @@ def _choose(result: dict, journeys: list[dict], request: dict) -> tuple[dict, st
     if request.get("preference") == "fast":
         return min(with_mode, key=lambda j: j.get("duration") or 10**6), ""
     return min(with_mode, key=lambda j: j.get("price") if j.get("price") is not None else 10**9), ""
+
+
+def _ask_destination(request: dict) -> str:
+    """« Mon budget est réduit » : SIRA dit ce qu'il a retenu avant de demander la destination."""
+    if request.get("budget"):
+        lead = f"D'accord, avec {request['budget']} francs. "
+    else:
+        lead = {"cheap": "D'accord, je cherche le moins cher. ", "fast": "D'accord, je cherche le plus rapide. "}.get(
+            request.get("preference"), "")
+    return lead + QUESTIONS["missing_destination"]
+
+
+def _ask_again(text: str) -> str:
+    """La réponse à « Tu veux aller où ? » n'est pas un lieu connu : on le dit, et on redemande."""
+    clean = text.strip(" .,!?;:")
+    if clean and len(clean.split()) <= 4 and norm(clean) not in YES_NO:
+        return QUESTIONS["unresolvable_place"].format(text=clean)
+    return DEFAULT_REPLY
 
 
 def _for_typed(text: str) -> str:
