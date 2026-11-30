@@ -19,7 +19,6 @@ import { Ionicons } from '@expo/vector-icons';
 import { LogoutModal } from './logout-modal';
 import { useSession } from '@/lib/session';
 import { ACCOUNT_LINKS } from '@/lib/account-links';
-import { startInstall, useInstall } from '@/lib/install-app';
 
 const { width, height } = Dimensions.get('window');
 
@@ -30,7 +29,6 @@ interface SideMenuModalProps {
 
 export function SideMenuModal({ visible, onClose }: SideMenuModalProps) {
   const account = useSession()?.user;
-  const install = useInstall();
   const router = useRouter();
 
   const handleShareApp = async () => {
@@ -159,21 +157,6 @@ export function SideMenuModal({ visible, onClose }: SideMenuModalProps) {
                   ))}
                 </React.Fragment>
               ))}
-
-              {install.available && (
-                <TouchableOpacity
-                  style={styles.menuItemRow}
-                  onPress={() => { onClose(); void startInstall(); }}
-                  activeOpacity={0.7}
-                  accessibilityRole="button"
-                >
-                  <View style={[styles.iconCircleBadge, styles.newIconCircle]}>
-                    <Ionicons name="download-outline" size={18} color="#FFFFFF" />
-                  </View>
-                  <Text style={[styles.menuItemText, styles.flexText]}>Installer SIRA</Text>
-                  <Text style={styles.newTag}>nouveau</Text>
-                </TouchableOpacity>
-              )}
 
               {/* A guest has no session to close: « Se connecter » instead (as on the Profil screen). */}
               <TouchableOpacity
@@ -401,18 +384,6 @@ const styles = StyleSheet.create({
     fontSize: 15,
     fontWeight: '700',
     color: '#FFFFFF',
-  },
-  // « Installer SIRA »: orange circle and « nouveau », as on the Profil screen.
-  newIconCircle: {
-    backgroundColor: '#F26522',
-  },
-  flexText: {
-    flex: 1,
-  },
-  newTag: {
-    fontSize: 12,
-    fontWeight: '700',
-    color: '#F26522',
   },
   // Positions and sizes are set in the JSX, from the design's pixels.
   shareCard: {

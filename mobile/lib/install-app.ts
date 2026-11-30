@@ -1,4 +1,4 @@
-// « Installer SIRA » : the web app on the home screen, like a real app (full screen, its own icon).
+// « Installer SIRA » (Profil screen only): the web app on the home screen, like a real app (full screen, its own icon).
 // public/manifest.json already makes it installable; this module says how on each phone:
 // - Android / computer (Chrome, Edge, Samsung Internet): the browser's own install window, one touch
 //   (the « beforeinstallprompt » event, kept here as soon as the app starts);
@@ -12,32 +12,22 @@ import { Platform } from 'react-native';
 export type InstallPlatform = 'android' | 'ios-safari' | 'ios-other' | 'desktop' | 'other';
 type InstallPrompt = Event & { prompt: () => Promise<void>; userChoice: Promise<{ outcome: 'accepted' | 'dismissed' }> };
 
-const VISITS_KEY = 'sira-visites';
-const BANNER_KEY = 'sira-bandeau-installer';
-// The banner comes back at most once a month after « × ».
-const BANNER_PAUSE_MS = 30 * 24 * 60 * 60 * 1000;
-
 const isWeb = Platform.OS === 'web' && typeof window !== 'undefined';
 
 let deferred: InstallPrompt | null = null;
 let installed = false;
 let sheetOpen = false;
-let bannerHidden = true;
 const listeners = new Set<() => void>();
-let snapshot = { available: false, canPrompt: false, sheetOpen: false, bannerVisible: false };
+let snapshot = { available: false, canPrompt: false, sheetOpen: false };
 
 function publish() {
   snapshot = {
     available: isWeb && !installed,
     canPrompt: !!deferred,
     sheetOpen,
-    bannerVisible: isWeb && !installed && !bannerHidden,
   };
   listeners.forEach((listener) => listener());
 }
-
-const read = (key: string) => { try { return window.localStorage.getItem(key); } catch { return null; } };
-const write = (key: string, value: string) => { try { window.localStorage.setItem(key, value); } catch { /* stockage indisponible */ } };
 
 function runningInstalled() {
   // iPhone home-screen apps say so with navigator.standalone; the others with the display mode.
@@ -58,15 +48,8 @@ if (isWeb) {
     sheetOpen = false;
     publish();
   });
-  if (!installed) {
-    // The banner from the second visit on, unless closed less than 30 days ago.
-    const visits = Number(read(VISITS_KEY) ?? '0') + 1;
-    write(VISITS_KEY, String(visits));
-    const closedAt = Number(read(BANNER_KEY) ?? '0');
-    bannerHidden = visits < 2 || Date.now() - closedAt < BANNER_PAUSE_MS;
-    // QR code of the presentation (…/?installer=1): the install window opens at once.
-    if (new URLSearchParams(window.location.search).get('installer') === '1') sheetOpen = true;
-  }
+  // QR code of the presentation (…/?installer=1): the install window opens at once.
+  if (!installed && new URLSearchParams(window.location.search).get('installer') === '1') sheetOpen = true;
   publish();
 }
 
@@ -108,11 +91,5 @@ export async function startInstall() {
 
 export function closeInstallSheet() {
   sheetOpen = false;
-  publish();
-}
-
-export function dismissInstallBanner() {
-  bannerHidden = true;
-  write(BANNER_KEY, String(Date.now()));
   publish();
 }

@@ -22,7 +22,6 @@ import { OsmMapView } from '@/components/osm-map-view';
 import { firstName, useSession, useSessionRestored } from '@/lib/session';
 import { distanceM, ensureCurrentPlace, isOwnPosition, knownPlace, rememberPlace, useCurrentPlace } from '@/lib/places';
 import { LieuxCategories } from '@/components/lieux-categories';
-import { InstallBanner } from '@/components/install-banner';
 import { LieuxPanneau } from '@/components/lieux-panneau';
 import { MapLocationPicker } from '@/components/map-location-picker';
 import type { MapPadding, MapPlace } from '@/components/osm-map-types';
@@ -304,9 +303,6 @@ export default function HomeScreen() {
 
         {/* Bottom Destination Section */}
         {!categorieLieux && <Animated.View entering={intro ? FadeInUp.delay(900).duration(400) : FadeIn.duration(250)} style={styles.bottomBarContainer}>
-          {/* « Mets SIRA sur ton écran d'accueil »: from the second visit, until installed or closed. */}
-          <InstallBanner width={SEARCH_PILL_WIDTH} />
-
           {/* Way back after a trip (« Retour vers Treichville »): the reverse journey in one touch. */}
           {wayBackLabel && (
             <TouchableOpacity
