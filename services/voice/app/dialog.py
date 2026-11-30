@@ -564,7 +564,9 @@ class VoiceDialog:
             reply, live = self.trips.answer(action, trip, position)
             return self._reply(u, reply, sources=sources + live, kind="info")
         if hit:
-            return self._reply(u, hit.passage.answer, sources=sources, kind="info")
+            payload = self._reply(u, hit.passage.answer, sources=sources, kind="info")
+            payload["faq_score"] = round(hit.score, 2)
+            return payload
         # « Ça bouche à Adjamé ? » : les signalements des voyageurs autour de ce lieu, seulement si l'intention et le
         # lieu sont sûrs. Sinon (« ça marche comment votre affaire de coulé là » → trafic à 0,48 et « Adjamé » deviné,
         # vu le 2026-11-08), on ne répond pas sur le trafic d'un lieu que le voyageur n'a pas demandé : le LLM essaie.

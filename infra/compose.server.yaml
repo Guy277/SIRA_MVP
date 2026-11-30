@@ -53,6 +53,27 @@ services:
       # Pris en compte à la création de la base seulement (premier démarrage, volume vide).
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
 
+  # Petit LLM qui ne fait que reformuler les réponses sûres de « Discuter avec SIRA » (trajet calculé, fiche de la
+  # FAQ très proche), jamais de décision : LFM2-700M, ~5 s par réponse sur ce serveur à 2 vCPU (mesuré le
+  # 2026-11-30, services/voice/benchmarks/2026-11-30_llm-legers-aws.md). Modèle dans services/models/llm/ (hors Git,
+  # téléchargé sur le serveur). Une seule question à la fois, pour laisser Whisper respirer.
+  llm:
+    image: ghcr.io/ggml-org/llama.cpp@sha256:d69b6baeb6a14f7a40a87154ab98dd76bf043656321c533121d6bd6e9f515cf3
+    command: ["-m", "/models/LFM2-700M-Q4_K_M.gguf", "--host", "0.0.0.0", "--port", "8080",
+              "--ctx-size", "2048", "--parallel", "1", "--jinja"]
+    volumes:
+      - ../services/models/llm:/models:ro,Z
+    expose: ["8080"]
+    restart: unless-stopped
+
+  voice:
+    environment:
+      VOICE_LLM_URL: http://llm:8080
+      VOICE_LLM_ROLE: reformuler
+      VOICE_COMPANION_COMPOSE: "true"
+      # Au-delà, la réponse sûre reste (sans reformulation) : le voyageur n'attend jamais plus.
+      VOICE_COMPANION_TIMEOUT_S: "12"
+
 volumes:
   caddy_data:
   caddy_config:

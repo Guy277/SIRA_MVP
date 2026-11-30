@@ -112,13 +112,15 @@ class LocalLLM:
             "cache_prompt": True,  # llama-server : la partie fixe (consignes + outils) n'est lue qu'une fois
         }
 
-    def warm(self, attempts: int = 12, wait_s: float = 10.0) -> bool:
+    def warm(self, attempts: int = 12, wait_s: float = 10.0, system: str | None = None) -> bool:
         """Au démarrage du service : un premier appel fait lire et garder en cache les consignes et les outils.
         Sans lui, la première vraie question dépassait le délai (20 s, vu le 2026-11-02) et les règles reprenaient.
         llama-server peut encore charger le modèle : on réessaie quelques fois."""
         for _ in range(attempts):
             try:
-                self._post(f"{self.url}/v1/chat/completions", self._payload("Bonjour", [], False, 1), 180.0)
+                payload = ({"messages": [{"role": "system", "content": system}, {"role": "user", "content": "Bonjour"}],
+                            "max_tokens": 1, "cache_prompt": True} if system else self._payload("Bonjour", [], False, 1))
+                self._post(f"{self.url}/v1/chat/completions", payload, 180.0)
                 return True
             except (urllib.error.URLError, TimeoutError, OSError, ValueError):
                 time.sleep(wait_s)
@@ -127,8 +129,11 @@ class LocalLLM:
 
     def write(self, system: str, user: str, max_tokens: int = 120, timeout_s: float | None = None) -> str | None:
         """Une rédaction simple, sans outil (compagnon, companion.py) ; None si le LLM ne répond pas à temps."""
+        # Température 0 et sans réflexion : réglages des mesures du 2026-11-30 (les modèles qui « réfléchissent »
+        # épuisaient leurs jetons avant d'écrire la réponse).
         payload = {"messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
-                   "temperature": 0.3, "max_tokens": max_tokens, "cache_prompt": True}
+                   "temperature": 0, "max_tokens": max_tokens, "cache_prompt": True,
+                   "chat_template_kwargs": {"enable_thinking": False}}
         try:
             reply = self._post(f"{self.url}/v1/chat/completions", payload, timeout_s or self.timeout_s)
             return str(reply["choices"][0]["message"].get("content") or "").strip() or None

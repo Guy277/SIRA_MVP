@@ -24,12 +24,11 @@ from datetime import datetime, timedelta, timezone
 from typing import Callable
 
 from . import normalize as nz
-from .dialog import ROUTE_INTENTS, STEP_LISTENER, TRIP_INTENT_MIN_CONFIDENCE, VoiceDialog, step
+from .dialog import FAQ_STRONG, ROUTE_INTENTS, STEP_LISTENER, TRIP_INTENT_MIN_CONFIDENCE, VoiceDialog, step
 from .lexicon import sira
 from .llm import LocalLLM, clean_reply
 from .resolver import norm
 
-MAX_HISTORY = 6  # échanges relus pour comprendre la suite (« et le moins cher ? »)
 
 # Libellés des sources montrés sous la réponse (les identifiants viennent de VoiceDialog et de TripAnswers).
 SOURCE_LABELS = {"sira-more": "Calcul SIRA-MORE", "sira-more:trajet": "Ton trajet (SIRA-MORE)",
@@ -77,18 +76,12 @@ _STARTERS = {norm(w) for w in (
 _KNOWN = {norm(w) for w in ("SIRA", "SIRA-MORE", "Abidjan", "Coulé", "Debout", "Suspendu", "Akwaba", "FAQ",
                             "OpenStreetMap", "SOTRA", "Orange")}
 
-COMPOSE_SYSTEM = """Tu es SIRA, le compagnon de route des voyageurs d'Abidjan. Tu parles comme un ami ivoirien bienveillant :
-tu tutoies, tu es chaleureux et rassurant, sans caricature.
-Tu réponds au MESSAGE en 2 ou 3 phrases courtes, à partir des FAITS uniquement.
-Règles absolues :
-- Chaque information vient des FAITS. N'ajoute rien qui n'y est pas : aucun prix, durée, heure, ligne, application,
-  service, entreprise ou lieu.
-- Recopie les chiffres exactement comme dans les FAITS.
-- Si le voyageur exprime une émotion (fatigue, stress, peur, retard), commence par une phrase d'empathie.
-- Attribue chaque fait à SA source entre crochets : [SIRA-MORE] = « d'après mes calculs », [Signalements] =
-  « d'après les voyageurs », [FAQ] = « comme je l'explique souvent ». Jamais une autre attribution.
-- Termine par une question courte qui aide pour la suite.
-- Texte simple, sans liste, sans émoji, sans gras."""
+# Consignes courtes : celles mesurées le 2026-11-30 sur le serveur (benchmarks/2026-11-30_llm-legers-aws.md). Les
+# longues (sources entre crochets, empathie, relance) étaient recopiées telles quelles par les petits modèles.
+# L'empathie et la relance restent ajoutées par les règles, autour de la phrase reformulée.
+COMPOSE_SYSTEM = ("Tu es SIRA, l'assistant des transports d'Abidjan. Tu tutoies. Réponds en 2 phrases courtes, en français "
+                  "simple, seulement avec les FAITS. N'invente aucun prix, durée, lieu, ligne, application ni service. Si les "
+                  "FAITS ne répondent pas à la question, dis-le simplement et propose de chercher un trajet.")
 
 
 REPORT_INTENTS = ("report_incident", "report_road_condition")
@@ -199,8 +192,8 @@ class Companion:
         reply = self._reply(text, safe, extra, urgent)
         payload = dict(safe, reply_text=reply, safe_reply_text=safe["reply_text"])
         payload["companion"] = {"composed": False, "seconds": None, "rejected": None, "emotion": emotion(text)}
-        if self.compose_on and safe.get("kind") != "question":
-            self._compose(payload, text, history, "\n".join(facts))
+        if self.compose_on and self._grounded(safe, urgent):
+            self._compose(payload, text, safe, extra, "\n".join(facts))
         if request:  # la suite de la conversation reprend ce trajet (« et le moins cher ? »)
             payload["context"] = {**(payload.get("context") or {}), "last_request": request}
         elif context.get("last_request") and not payload.get("context"):
@@ -285,31 +278,37 @@ class Companion:
         return None
 
     # ------------------------------------------------------------------ rédaction libre par le LLM (si activée)
-    def _compose(self, payload: dict, text: str, history: list[dict], facts: str) -> None:
+    @staticmethod
+    def _grounded(safe: dict, urgent: str | None) -> bool:
+        """Le LLM ne reformule que ce qui répond vraiment à la question : un trajet calculé par SIRA-MORE, ou une fiche
+        de la FAQ presque identique à la phrase. Mesuré le 2026-11-30 : quand les faits ne répondent pas, les petits
+        modèles inventent (« Oui, tu peux payer avec Orange Money »). Jamais la politesse, une confidence ni une urgence."""
+        sources = safe.get("sources") or []
+        if urgent or any(s.startswith(("echanges.", "compagnon.", "urgence.")) for s in sources):
+            return False
+        if safe.get("kind") == "journeys":
+            return True
+        return safe.get("kind") == "info" and (safe.get("faq_score") or 0) >= FAQ_STRONG
+
+    def _compose(self, payload: dict, text: str, safe: dict, extra: list[str], facts: str) -> None:
         step("rediger")
-        lines = []
-        for turn in history[-MAX_HISTORY:]:
-            who = "Voyageur" if turn.get("from") == "me" else "SIRA"
-            said = str(turn.get("text") or "").strip()[:300]
-            if said:
-                lines.append(f"{who} : {said}")
-        conversation = ("CONVERSATION RÉCENTE :\n" + "\n".join(lines) + "\n\n") if lines else ""
-        hour = self.now().strftime("%H h %M")
-        user = f"{conversation}FAITS :\n{facts}\n[Heure] {hour} à Abidjan.\n\nMESSAGE : {text}"
+        lines = [safe["reply_text"], *extra]
+        user = "FAITS :\n" + "\n".join(f"- {line}" for line in lines) + f"\n\nQUESTION : {text}"
         start = time.perf_counter()
         draft = self.llm.write(COMPOSE_SYSTEM, user, max_tokens=120, timeout_s=self.compose_timeout_s)
-        seconds = round(time.perf_counter() - start, 2)
-        payload["companion"]["seconds"] = seconds
+        payload["companion"]["seconds"] = round(time.perf_counter() - start, 2)
         if not draft:
             payload["companion"]["rejected"] = "délai dépassé ou LLM indisponible"
             return
         draft = clean_reply(draft)
-        allowed = f"{facts}\n[Heure] {hour}\n{text}\n" + "\n".join(str(t.get("text") or "") for t in history[-MAX_HISTORY:])
-        refused = checked(draft, allowed)
+        refused = checked(draft, f"{facts}\n{text}")
         if refused:
             payload["companion"]["rejected"] = refused
             return
-        payload["reply_text"] = draft
+        # Autour de la phrase reformulée, comme pour la réponse sûre : l'empathie avant, la relance après.
+        feel = empathy(text) if safe.get("kind") != "retry" else None
+        closing = None if draft.rstrip().endswith("?") else self._closing(safe, text)
+        payload["reply_text"] = " ".join(p.strip() for p in (feel, draft, closing) if p and p.strip())
         payload["companion"]["composed"] = True
 
     # ------------------------------------------------------------------ sources, actions, relances (règles)

@@ -191,6 +191,23 @@ class VerificationTest(unittest.TestCase):
         self.assertTrue(reply["companion"]["composed"], reply["companion"])
         self.assertEqual(reply["reply_text"], good_text)
 
+    def test_reformule_seulement_les_reponses_sures(self):
+        # Mesuré le 2026-11-30 : sans fiche qui réponde, les petits modèles inventent (« Oui, … Orange Money »).
+        llm = WritingLLM("Le coulé, c'est l'option la moins chère.")
+        c, _, _ = companion(llm=llm, compose=True)
+        c.chat("C'est quoi le coulé ?", position=POSITION)  # fiche identique à la question : reformulée
+        self.assertEqual(len(llm.calls), 1)
+        self.assertNotIn("[", llm.calls[0])  # faits sans étiquettes de source : les petits modèles les recopiaient
+        c.chat("je peux payer avec Orange Money ?", position=POSITION)  # aucune fiche : le LLM n'est pas appelé
+        self.assertEqual(len(llm.calls), 1)
+
+    def test_empathie_et_relance_gardees_autour_de_la_reformulation(self):
+        c, _, _ = companion(llm=WritingLLM("Je te conseille le gbaka pour aller à Plateau : 400 francs et 42 minutes."), compose=True)
+        reply = c.chat("je suis fatigué, je vais au Plateau", position=POSITION)
+        self.assertTrue(reply["companion"]["composed"], reply["companion"])
+        self.assertGreater(reply["reply_text"].index("Je te conseille"), 0)  # l'empathie d'abord
+        self.assertTrue(reply["reply_text"].rstrip().endswith("?"))  # la relance ensuite
+
 
 class ApiCompagnonTest(unittest.TestCase):
     def test_chat_et_chat_en_direct(self):

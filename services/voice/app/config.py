@@ -114,6 +114,11 @@ LLM_TIMEOUT_S = max(1.0, _float("VOICE_LLM_TIMEOUT_S", 20.0))
 # 2026-11-09 à 35-110 s et avec des inventions (docs/assistant-compagnon.md). À activer sur une machine avec GPU.
 COMPANION_COMPOSE = os.environ.get("VOICE_COMPANION_COMPOSE", "false").strip().lower() in ("1", "true", "oui")
 COMPANION_TIMEOUT_S = max(1.0, _float("VOICE_COMPANION_TIMEOUT_S", 30.0))
+# Ce que le LLM a le droit de faire. « complet » (défaut, PC de dev avec Ministral) : il aide aussi à comprendre et
+# appelle des outils. « reformuler » (serveur de test, petit modèle LFM2-700M) : il ne fait que reformuler une
+# réponse sûre (trajet calculé, fiche de la FAQ très proche), jamais de décision (mesures du 2026-11-30 :
+# benchmarks/2026-11-30_llm-legers-aws.md).
+LLM_ROLE = "reformuler" if os.environ.get("VOICE_LLM_ROLE", "").strip().lower() == "reformuler" else "complet"
 
 # Compléments du répertoire de lieux (dans Git) : lieux ajoutés, coordonnées manquantes, variantes d'orthographe et
 # commune exacte de chaque lieu (scripts/corriger_lieux.py). Appliqués au chargement par PlaceResolver.

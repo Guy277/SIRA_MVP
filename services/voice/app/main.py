@@ -23,7 +23,7 @@ from fastapi.responses import FileResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field
 
 from . import config
-from .companion import Companion
+from .companion import COMPOSE_SYSTEM, Companion
 from .dialog import FIXED_REPLIES, NOTHING_HEARD, VoiceDialog
 from .knowledge import KnowledgeBase
 from .lexicon import Lexicon, sira
@@ -85,7 +85,7 @@ def build_state(app: FastAPI, nlu=None, planner=None, live=None):
     state.llm = LocalLLM(config.LLM_URL, config.LLM_TIMEOUT_S) if config.LLM_URL else None
     state.dialog = VoiceDialog(nlu, state.resolver, config.PLACE_THRESHOLD, config.PLACE_MARGIN,
                                config.INTENT_MIN_CONFIDENCE, plan, state.knowledge, trips, config.FAQ_THRESHOLD,
-                               llm=state.llm) if nlu else None
+                               llm=state.llm if config.LLM_ROLE == "complet" else None) if nlu else None
     state.companion = Companion(state.dialog, state.llm, config.COMPANION_COMPOSE, config.COMPANION_TIMEOUT_S) if state.dialog else None
     state.asr = Transcriber(config.WHISPER_MODEL, config.WHISPER_DEVICE, config.WHISPER_COMPUTE,
                             state.resolver.place_names(kinds=("commune",)), config.MAX_AUDIO_SECONDS, config.WHISPER_BEAM,
@@ -100,7 +100,8 @@ def build_state(app: FastAPI, nlu=None, planner=None, live=None):
         # En arrière-plan : le service répond tout de suite, et la première phrase n'attend plus 10 à 20 s.
         threading.Thread(target=warm_speech, args=(state,), daemon=True, name="voice-warmup").start()
         if state.llm is not None:  # les consignes du LLM en cache : sa première réponse ne dépasse plus le délai
-            threading.Thread(target=state.llm.warm, daemon=True, name="llm-warmup").start()
+            system = COMPOSE_SYSTEM if config.LLM_ROLE == "reformuler" else None
+            threading.Thread(target=state.llm.warm, kwargs={"system": system}, daemon=True, name="llm-warmup").start()
 
 
 def warm_speech(state) -> None:
@@ -227,7 +228,8 @@ def create_app(nlu=None, planner=None, live=None) -> FastAPI:
                                "tts": {"voice": s.tts.voice_path.name, "available": s.tts.available, "loaded": s.tts.loaded,
                                        "speed": s.tts.speed, "speaker": s.tts.speaker_id, "format": config.AUDIO_FORMAT,
                                        "ready_sentences": len(s.spoken)},
-                               "llm": {"url": config.LLM_URL or None, "actif": s.llm is not None},
+                               "llm": {"url": config.LLM_URL or None, "actif": s.llm is not None, "role": config.LLM_ROLE,
+                                       "reformule": bool(s.companion and s.companion.compose_on)},
                                "sira_api": config.SIRA_API_URL},
                 "errors": s.errors}
 
