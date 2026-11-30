@@ -84,6 +84,8 @@ export type TrafficReport = {
   lat: number; lon: number; severity: 'low' | 'medium' | 'high';
   status: 'reported' | 'confirmed' | 'reliable' | 'expired' | 'resolved';
   confirmations: number; contests: number; createdAt: string; expiresAt: string;
+  // Photos added by the author (0 for reports sent before photos existed).
+  photos?: number;
 };
 
 export type ReportImpact = {
@@ -193,6 +195,12 @@ export const listReports = () => apiJson<TrafficReport[]>('/reports');
 // Reporting and voting need a signed-in traveller: the server counts one account once.
 export const createReport = (input: { type: string; lat: number; lon: number; location: string; description?: string }) =>
   apiJson<TrafficReport>('/reports', { method: 'POST', body: JSON.stringify(input) });
+// One photo of a report just sent (JPEG, its author only); 60 s for a slow mobile network.
+export const addReportPhoto = (id: string, photo: Blob | File) =>
+  apiJson<TrafficReport>(`/reports/${encodeURIComponent(id)}/photos`, {
+    method: 'POST', body: photo as unknown as BodyInit, headers: { 'content-type': 'image/jpeg' }, timeoutMs: 60_000,
+  });
+export const reportPhotoUrl = (id: string, index: number) => `${apiBaseUrl()}/reports/${encodeURIComponent(id)}/photos/${index}`;
 export const voteReport = (id: string, kind: 'confirm' | 'contest') =>
   apiJson<TrafficReport>(`/reports/${encodeURIComponent(id)}/${kind}`, { method: 'POST' });
 export const journeyImpact = (legs: ApiLeg[]) =>

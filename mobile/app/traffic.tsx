@@ -22,7 +22,7 @@ import { FollowZoneButton } from '@/components/follow-zone-button';
 import { notify } from '@/lib/notify';
 import { showSuccess } from '@/components/success-card';
 import { confirmationsLabel, OPINION_LABEL, opinionFor, rememberReportOpinion, useReportOpinions } from '@/lib/report-opinions';
-import { voteReport, type TrafficReport } from '@/lib/sira-api';
+import { reportPhotoUrl, voteReport, type TrafficReport } from '@/lib/sira-api';
 import { REPORT_STATUS_LABEL, REPORT_STYLE, timeAgo, upsertReport, useLiveReports, alertBadge, useAlertCount } from '@/lib/reports';
 import { formatClock, formatDistance } from '@/lib/journey-format';
 import { goBack } from '@/lib/navigation';
@@ -480,6 +480,22 @@ export default function TrafficScreen() {
                   </View>
 
                   {selectedIncident.description ? <Text style={styles.modalDescription}>{selectedIncident.description}</Text> : null}
+
+                  {/* Photos sent by the author, side by side. */}
+                  {selectedIncident.photos ? (
+                    <View style={styles.modalPhotos}>
+                      {Array.from({ length: selectedIncident.photos }, (_, index) => (
+                        <Image
+                          key={index}
+                          source={{ uri: reportPhotoUrl(selectedIncident.id, index) }}
+                          style={styles.modalPhoto}
+                          contentFit="cover"
+                          transition={150}
+                          accessibilityLabel={`Photo ${index + 1} de l’événement`}
+                        />
+                      ))}
+                    </View>
+                  ) : null}
                 </View>
 
                 {opinionFor(opinions, selectedIncident.id) ? (
@@ -937,6 +953,18 @@ const styles = StyleSheet.create({
     color: '#334155',
     marginTop: 6,
     lineHeight: 18,
+  },
+  modalPhotos: {
+    flexDirection: 'row',
+    gap: 8,
+    marginTop: 10,
+  },
+  modalPhoto: {
+    flex: 1,
+    maxWidth: 120,
+    aspectRatio: 1,
+    borderRadius: 10,
+    backgroundColor: '#FFFFFF',
   },
   modalActionsRow: {
     flexDirection: 'row',

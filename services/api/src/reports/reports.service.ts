@@ -1,6 +1,7 @@
-import { BadRequestException, Injectable, Logger, NotFoundException } from "@nestjs/common";
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
-import { dirname, resolve } from "node:path";
+import { BadRequestException, ForbiddenException, Injectable, Logger, NotFoundException } from "@nestjs/common";
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
+import { cleanJpeg, MAX_PHOTOS_PER_REPORT } from "./report-photos";
 
 export type ReportType = "accident" | "traffic" | "flood" | "works" | "blocked" | "road_damage" | "breakdown" | "transport" | "other";
 export type ReportSeverity = "low" | "medium" | "high";
@@ -22,6 +23,8 @@ export type TrafficReport = {
   createdAt: string;
   updatedAt: string;
   expiresAt: string;
+  // Photos added by the author (GET /reports/:id/photos/:index, index from 0).
+  photos: number;
 };
 
 export type CreateReportInput = {
@@ -93,13 +96,17 @@ export function reportsFile(env: Record<string, string | undefined> = process.en
   return configured || resolve(__dirname, "..", "..", "runtime", "reports.json");
 }
 
-type StoredReports = { version: 1; reports: TrafficReport[]; voters: Record<string, string[]> };
+// authors: who sent each report (only they may add photos to it). Absent in files written before photos.
+type StoredReports = { version: 1; reports: TrafficReport[]; voters: Record<string, string[]>; authors?: Record<string, string> };
 
 @Injectable()
 export class ReportsService {
   private readonly logger = new Logger("Signalements");
   private readonly reports: TrafficReport[] = [];
   private readonly voters = new Map<string, Set<string>>();
+  private readonly authors = new Map<string, string>();
+  // Without a file (tests), photos stay in memory too.
+  private readonly photosInMemory = new Map<string, Buffer[]>();
 
   // No file (tests, SIRA_REPORTS_FILE=memoire): reports live in memory only, as before.
   constructor(private readonly file: string | null = null) {
@@ -127,13 +134,76 @@ export class ReportsService {
       status: "reported", confirmations: 0, contests: 0,
       createdAt: now.toISOString(), updatedAt: now.toISOString(),
       expiresAt: new Date(now.getTime() + meta.ttlMinutes * 60_000).toISOString(),
+      photos: 0,
     };
     this.reports.unshift(report);
     // The author cannot confirm their own report.
     this.voters.set(report.id, new Set([travellerId]));
-    if (this.reports.length > MAX_REPORTS) this.voters.delete(this.reports.pop()!.id);
+    this.authors.set(report.id, travellerId);
+    if (this.reports.length > MAX_REPORTS) this.forget(this.reports.pop()!.id);
     this.save();
     return report;
+  }
+
+  // A photo of the event, by the report's author only, while the report is still running.
+  addPhoto(id: string, travellerId: string, image: unknown) {
+    const report = this.reports.find((item) => item.id === id);
+    if (!report || !ACTIVE_STATUSES.includes(this.refresh(report).status)) throw new NotFoundException("Signalement introuvable ou expiré.");
+    if (this.authors.get(id) !== travellerId) throw new ForbiddenException("Seul l'auteur du signalement peut y ajouter des photos.");
+    if ((report.photos ?? 0) >= MAX_PHOTOS_PER_REPORT) throw new BadRequestException(`${MAX_PHOTOS_PER_REPORT} photos au plus par signalement.`);
+    const jpeg = cleanJpeg(image);
+    const index = report.photos ?? 0;
+    const folder = this.photoFolder();
+    if (folder) {
+      try {
+        mkdirSync(folder, { recursive: true });
+        writeFileSync(join(folder, `${id}-${index}.jpg`), jpeg);
+      } catch (error) {
+        this.logger.error(`Photo non enregistrée dans ${folder} : ${(error as Error).message}`);
+        throw new BadRequestException("Photo non enregistrée. Réessaie dans un instant.");
+      }
+    } else {
+      this.photosInMemory.set(id, [...(this.photosInMemory.get(id) ?? []), jpeg]);
+    }
+    report.photos = index + 1;
+    report.updatedAt = new Date().toISOString();
+    this.save();
+    return report;
+  }
+
+  photo(id: string, index: number): Buffer {
+    const report = this.reports.find((item) => item.id === id);
+    if (!report || !ACTIVE_STATUSES.includes(this.refresh(report).status) || !Number.isInteger(index) || index < 0 || index >= (report.photos ?? 0)) {
+      throw new NotFoundException("Photo introuvable.");
+    }
+    const folder = this.photoFolder();
+    if (!folder) return this.photosInMemory.get(id)![index];
+    try {
+      return readFileSync(join(folder, `${id}-${index}.jpg`));
+    } catch {
+      throw new NotFoundException("Photo introuvable.");
+    }
+  }
+
+  private photoFolder() {
+    return this.file ? join(dirname(this.file), "report-photos") : null;
+  }
+
+  // A report pushed out of the list: its votes, author and photos go with it.
+  private forget(id: string) {
+    this.voters.delete(id);
+    this.authors.delete(id);
+    this.deletePhotos(id);
+  }
+
+  private deletePhotos(id: string) {
+    this.photosInMemory.delete(id);
+    const folder = this.photoFolder();
+    if (!folder) return;
+    for (let index = 0; index < MAX_PHOTOS_PER_REPORT; index += 1) {
+      const path = join(folder, `${id}-${index}.jpg`);
+      try { if (existsSync(path)) rmSync(path); } catch { /* retentée au prochain enregistrement */ }
+    }
   }
 
   vote(id: string, travellerId: string, kind: "confirm" | "contest") {
@@ -173,7 +243,10 @@ export class ReportsService {
       !!report && typeof report.id === "string" && isReportType(report.type) && Number.isFinite(report.lat) && Number.isFinite(report.lon)
       && typeof report.expiresAt === "string" && !Number.isNaN(Date.parse(report.expiresAt)));
     for (const report of valid.slice(0, MAX_REPORTS)) {
+      report.photos = Number.isInteger(report.photos) && report.photos > 0 ? Math.min(report.photos, MAX_PHOTOS_PER_REPORT) : 0;
       this.reports.push(report);
+      const authorId = stored.authors?.[report.id];
+      if (typeof authorId === "string") this.authors.set(report.id, authorId);
       const voters = stored.voters?.[report.id];
       this.voters.set(report.id, new Set(Array.isArray(voters) ? voters.filter((id) => typeof id === "string") : []));
     }
@@ -182,12 +255,20 @@ export class ReportsService {
   }
 
   private save() {
+    // Photos are kept only while the event runs: once it has expired or is resolved, they are erased.
+    for (const report of this.reports) {
+      if (report.photos > 0 && !ACTIVE_STATUSES.includes(this.refresh(report).status)) {
+        this.deletePhotos(report.id);
+        report.photos = 0;
+      }
+    }
     if (!this.file) return;
     // Expired and resolved reports are kept until MAX_REPORTS pushes them out, so a vote on them still says why.
     const stored: StoredReports = {
       version: 1,
       reports: this.reports,
       voters: Object.fromEntries([...this.voters].map(([id, voters]) => [id, [...voters]])),
+      authors: Object.fromEntries(this.authors),
     };
     const temporary = `${this.file}.${process.pid}.tmp`;
     try {

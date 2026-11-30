@@ -1,4 +1,4 @@
-import { BadRequestException, Body, Controller, Get, Headers, HttpException, Param, Post } from "@nestjs/common";
+import { BadRequestException, Body, Controller, Get, Header, Headers, HttpException, Param, Post, Req, StreamableFile } from "@nestjs/common";
 import { Travellers } from "../community/travellers";
 import { RateLimiter } from "../rate-limit";
 import { ReportsGateway } from "./reports.gateway";
@@ -18,6 +18,19 @@ export class ReportsController {
     const travellerId = await this.travellers.idFrom(authorization);
     if (!reportsPerTraveller.allow(travellerId)) throw new HttpException("Tu as déjà envoyé beaucoup de signalements. Réessaie plus tard.", 429);
     const report = this.reports.add(payload ?? {}, travellerId); this.realtime.broadcast("traffic.report.created", report); return report;
+  }
+
+  // The photo is the raw request body (content-type image/jpeg), read by express.raw in main.ts.
+  @Post(":id/photos") async addPhoto(@Headers("authorization") authorization: string | undefined, @Param("id") id: string, @Req() request: { body?: unknown }) {
+    const report = this.reports.addPhoto(id, await this.travellers.idFrom(authorization), request.body);
+    this.realtime.broadcast("traffic.report.updated", report); return report;
+  }
+
+  // Photos never change once sent (a new one gets the next index): cached for a day.
+  @Get(":id/photos/:index")
+  @Header("content-type", "image/jpeg") @Header("cache-control", "public, max-age=86400") @Header("x-content-type-options", "nosniff")
+  photo(@Param("id") id: string, @Param("index") index: string) {
+    return new StreamableFile(this.reports.photo(id, Number(index)));
   }
 
   @Post("impact") impact(@Body() payload: { legs?: unknown }) {

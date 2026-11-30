@@ -149,3 +149,63 @@ test("SIRA_REPORTS_FILE : chemin choisi, ou « memoire » pour ne rien écrire",
   assert.match(reportsFile({}), /services[\\/]api[\\/]runtime[\\/]reports\.json$/);
   assert.equal(new ReportsService().list().length, 0); // sans fichier : en mémoire, comme avant
 });
+
+// ---- photos of a report ----
+const { mkdtempSync, readdirSync, rmSync } = require("node:fs");
+const { tmpdir } = require("node:os");
+const { join } = require("node:path");
+const { cleanJpeg } = require("../dist/reports/report-photos.js");
+
+// A tiny JPEG skeleton: SOI, APP0 (JFIF), APP1 (EXIF with a fake GPS), COM, DQT, then SOS and data, EOI.
+const segment = (marker, body) => Buffer.concat([Buffer.from([0xff, marker]), Buffer.from([(body.length + 2) >> 8, (body.length + 2) & 0xff]), body]);
+const JPEG = Buffer.concat([
+  Buffer.from([0xff, 0xd8]),
+  segment(0xe0, Buffer.from("JFIF\0\x01\x01\0\0\x01\0\x01\0\0", "latin1")),
+  segment(0xe1, Buffer.from("Exif\0\0GPS 5.3196N 4.0201W", "latin1")),
+  segment(0xfe, Buffer.from("pris par Awa", "latin1")),
+  segment(0xdb, Buffer.alloc(65, 1)),
+  segment(0xda, Buffer.alloc(10, 2)), Buffer.from([0x12, 0x34, 0xff, 0xd9]),
+]);
+
+test("une photo JPEG perd ses métadonnées (EXIF, position GPS, commentaire) et garde l'image", () => {
+  const cleaned = cleanJpeg(JPEG);
+  assert.equal(cleaned.includes(Buffer.from("GPS")), false);
+  assert.equal(cleaned.includes(Buffer.from("Awa")), false);
+  assert.ok(cleaned.includes(Buffer.from("JFIF")));
+  assert.deepEqual(cleaned.subarray(-4), Buffer.from([0x12, 0x34, 0xff, 0xd9]));
+  assert.throws(() => cleanJpeg(Buffer.from("\x89PNG....", "latin1")), /JPEG/);
+  assert.throws(() => cleanJpeg(undefined), /Photo manquante/);
+  assert.throws(() => cleanJpeg(Buffer.alloc(3 * 1024 * 1024 + 1, 0xff)), /trop lourde/);
+});
+
+test("seul l'auteur ajoute des photos, 3 au plus, lisibles ensuite", () => {
+  const service = new ReportsService();
+  const report = create(service);
+  assert.equal(report.photos, 0);
+  assert.throws(() => service.addPhoto(report.id, "someone-else", JPEG), /Seul l'auteur/);
+  for (let index = 0; index < 3; index += 1) assert.equal(service.addPhoto(report.id, author, JPEG).photos, index + 1);
+  assert.throws(() => service.addPhoto(report.id, author, JPEG), /3 photos au plus/);
+  assert.equal(service.photo(report.id, 2).includes(Buffer.from("GPS")), false);
+  assert.throws(() => service.photo(report.id, 3), /introuvable/);
+});
+
+test("les photos survivent à un redémarrage et sont effacées quand l'événement expire", () => {
+  const folder = mkdtempSync(join(tmpdir(), "sira-photos-"));
+  try {
+    const file = join(folder, "reports.json");
+    const first = new ReportsService(file);
+    const report = create(first);
+    first.addPhoto(report.id, author, JPEG);
+    const again = new ReportsService(file);
+    assert.equal(again.list()[0].photos, 1);
+    assert.ok(again.photo(report.id, 0).length > 0);
+    // The author is remembered across the restart; another report then triggers the clean-up of the expired one.
+    again.addPhoto(report.id, author, JPEG);
+    again.list()[0].expiresAt = new Date(Date.now() - 1000).toISOString();
+    create(again);
+    assert.deepEqual(readdirSync(join(folder, "report-photos")), []);
+    assert.throws(() => again.photo(report.id, 0), /introuvable/);
+  } finally {
+    rmSync(folder, { recursive: true, force: true });
+  }
+});

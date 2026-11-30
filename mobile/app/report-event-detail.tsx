@@ -1,5 +1,5 @@
 // Signaler un événement, step 2, as in the designer's screens: the place on a map, the form
-// (place, what happens, since when, photo), then « Message envoyé avec succès » with the
+// (place, what happens, since when, up to 3 photos), then « Message envoyé avec succès » with the
 // SIRA character waving. Without GPS no place is assumed: the traveller puts it on the map.
 import React, { useEffect, useState } from 'react';
 import {
@@ -25,7 +25,8 @@ import { MapLocationPicker } from '@/components/map-location-picker';
 import type { MapPlace } from '@/components/osm-map-types';
 import { notify } from '@/lib/notify';
 import { currentToken } from '@/lib/session';
-import { createReport, type Coordinates } from '@/lib/sira-api';
+import { addReportPhoto, createReport, type Coordinates } from '@/lib/sira-api';
+import { MAX_REPORT_PHOTOS, pickReportPhoto, releasePhoto, type ReportPhoto } from '@/lib/report-photos';
 import { REPORT_FAILED, REPORT_SENT, reportDetailSpeech } from '@/lib/spoken';
 import { say, useSpeech } from '@/lib/voice';
 import { locateUser, nearestPlaceLabel } from '@/lib/places';
@@ -63,8 +64,10 @@ export default function ReportEventDetailScreen() {
   const [position, setPosition] = useState<Coordinates | null>(null);
   const [locating, setLocating] = useState(true);
   const [picking, setPicking] = useState(false);
-  const [submitting, setSubmitting] = useState(false);
+  const [submitting, setSubmitting] = useState<false | 'report' | 'photos'>(false);
   const [sent, setSent] = useState(false);
+  const [photos, setPhotos] = useState<ReportPhoto[]>([]);
+  const [preparingPhoto, setPreparingPhoto] = useState(false);
 
   // Waze-style: the traveller's position is filled in. Without it, no place is assumed.
   useEffect(() => {
@@ -89,8 +92,37 @@ export default function ReportEventDetailScreen() {
     ? [{ id: 'event', lat: position.latitude, lon: position.longitude, color: '#F26522', icon: 'alert', label: locationText || 'Lieu de l’événement' }]
     : [];
 
+  const addPhoto = async (source: 'camera' | 'gallery') => {
+    const result = await pickReportPhoto(source, () => setPreparingPhoto(true));
+    setPreparingPhoto(false);
+    if (result === 'refused') {
+      notify('Photo', source === 'camera'
+        ? 'SIRA n’a pas accès à l’appareil photo. Autorise-le dans les réglages du téléphone.'
+        : 'SIRA n’a pas accès à tes photos. Autorise-le dans les réglages du téléphone.');
+    } else if (result === 'failed') notify('Photo', 'Cette photo n’a pas pu être ouverte. Essaie une autre.');
+    else if (result !== 'cancelled') setPhotos((current) => [...current, result.photo].slice(0, MAX_REPORT_PHOTOS));
+  };
+
+  // On the web the browser itself offers « Prendre une photo » or the photo library; a phone asks which.
+  const choosePhoto = () => {
+    if (photos.length >= MAX_REPORT_PHOTOS) return;
+    if (Platform.OS === 'web') { void addPhoto('gallery'); return; }
+    notify('Ajouter une photo', 'Évite les visages et les plaques d’immatriculation.', [
+      { text: 'Appareil photo', onPress: () => void addPhoto('camera') },
+      { text: 'Galerie', onPress: () => void addPhoto('gallery') },
+      { text: 'Annuler', style: 'cancel' },
+    ]);
+  };
+
+  const removePhoto = (index: number) => {
+    setPhotos((current) => {
+      releasePhoto(current[index]);
+      return current.filter((_, position) => position !== index);
+    });
+  };
+
   const handleSubmitReport = async () => {
-    if (!position || submitting) return;
+    if (!position || submitting || preparingPhoto) return;
     // A report counts for one traveller: it needs an account (« Plus tard » at login leaves none).
     if (!currentToken()) {
       notify('Connexion requise', 'Connecte-toi avec ton numéro Orange pour envoyer un signalement.', [
@@ -99,7 +131,8 @@ export default function ReportEventDetailScreen() {
       ]);
       return;
     }
-    setSubmitting(true);
+    setSubmitting('report');
+    let missedPhotos = 0;
     try {
       const report = await createReport({
         type: REPORT_TYPE_BY_CATEGORY[params.categoryId ?? ''] ?? 'other',
@@ -111,6 +144,15 @@ export default function ReportEventDetailScreen() {
       upsertReport(report);
       // Its window will say « Tu as signalé cet événement » rather than offer a vote the server refuses.
       rememberReportOpinion(report.id, 'author');
+      // The report is sent whatever happens to its photos: one that fails is only counted.
+      if (photos.length) setSubmitting('photos');
+      for (const photo of photos) {
+        try {
+          upsertReport(await addReportPhoto(report.id, photo.body));
+        } catch {
+          missedPhotos += 1;
+        }
+      }
     } catch (error) {
       void say(REPORT_FAILED, 'alert');
       notify('Envoi impossible', error instanceof Error ? error.message : 'Réessaie dans un instant.');
@@ -120,6 +162,11 @@ export default function ReportEventDetailScreen() {
     }
     void say(REPORT_SENT, 'answer');
     setSent(true);
+    if (missedPhotos) {
+      notify('Photo', missedPhotos === photos.length
+        ? `Ton signalement est bien envoyé, mais ${photos.length > 1 ? 'pas tes photos' : 'pas ta photo'} (connexion trop faible).`
+        : `Ton signalement est bien envoyé, mais ${missedPhotos} photo${missedPhotos > 1 ? 's' : ''} n’${missedPhotos > 1 ? 'ont' : 'a'} pas pu partir.`);
+    }
   };
 
   if (sent) {
@@ -273,30 +320,74 @@ export default function ReportEventDetailScreen() {
                   </View>
                 </View>
 
-                {/* No photo upload on the server yet: the line says so instead of pretending. */}
+                {/* Up to 3 photos, sent right after the report (the server removes their GPS position). */}
                 <TouchableOpacity
                   style={styles.fieldRow}
                   activeOpacity={0.7}
-                  onPress={() => notify('Photo', 'L’ajout de photo arrive dans une prochaine version.')}
+                  onPress={choosePhoto}
+                  disabled={photos.length >= MAX_REPORT_PHOTOS || !!submitting || preparingPhoto}
+                  accessibilityRole="button"
+                  accessibilityLabel="Ajouter une photo"
                 >
                   <Ionicons name="camera" size={24} color="#F26522" style={styles.fieldIcon} />
                   <View style={styles.inputWrapper}>
-                    <Text style={styles.textInputMuted}>Ajouter une image ou une photo (bientôt)</Text>
+                    <Text style={photos.length ? styles.textInputNormal : styles.textInputMuted}>
+                      {photos.length >= MAX_REPORT_PHOTOS
+                        ? `${MAX_REPORT_PHOTOS} photos ajoutées`
+                        : photos.length ? `Ajouter une autre photo (${photos.length}/${MAX_REPORT_PHOTOS})` : 'Ajouter une image ou une photo'}
+                    </Text>
                   </View>
                 </TouchableOpacity>
+                {(photos.length > 0 || preparingPhoto) && (
+                  <View style={styles.photoRow}>
+                    {photos.map((photo, index) => (
+                      <View key={photo.preview} style={styles.photoThumb}>
+                        <Image source={{ uri: photo.preview }} style={styles.photoImage} contentFit="cover" />
+                        {!submitting && (
+                          <TouchableOpacity
+                            style={styles.photoRemove}
+                            onPress={() => removePhoto(index)}
+                            hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                            accessibilityRole="button"
+                            accessibilityLabel={`Retirer la photo ${index + 1}`}
+                          >
+                            <Ionicons name="close" size={14} color="#FFFFFF" />
+                          </TouchableOpacity>
+                        )}
+                      </View>
+                    ))}
+                    {preparingPhoto && (
+                      <View style={[styles.photoThumb, styles.photoAdd]} accessibilityLabel="Photo en préparation">
+                        <ActivityIndicator color="#F26522" />
+                      </View>
+                    )}
+                    {photos.length < MAX_REPORT_PHOTOS && !submitting && !preparingPhoto && (
+                      <TouchableOpacity
+                        style={[styles.photoThumb, styles.photoAdd]}
+                        onPress={choosePhoto}
+                        accessibilityRole="button"
+                        accessibilityLabel="Ajouter une autre photo"
+                      >
+                        <Ionicons name="add" size={26} color="#F26522" />
+                      </TouchableOpacity>
+                    )}
+                  </View>
+                )}
 
                 <View style={styles.submitBtnContainer}>
                   <TouchableOpacity
-                    style={[styles.submitPillBtn, (!position || submitting) && styles.submitDisabled]}
+                    style={[styles.submitPillBtn, (!position || submitting || preparingPhoto) && styles.submitDisabled]}
                     onPress={handleSubmitReport}
-                    disabled={!position || submitting}
+                    disabled={!position || !!submitting || preparingPhoto}
                     activeOpacity={0.88}
                     accessibilityRole="button"
                   >
                     <View style={styles.whiteWarningIconCircle}>
                       <Ionicons name="warning" size={16} color="#F26522" />
                     </View>
-                    <Text style={styles.submitPillText}>{submitting ? 'Envoi…' : 'Signaler l’événement'}</Text>
+                    <Text style={styles.submitPillText}>
+                      {submitting === 'photos' ? (photos.length > 1 ? 'Envoi des photos…' : 'Envoi de la photo…') : submitting ? 'Envoi…' : 'Signaler l’événement'}
+                    </Text>
                   </TouchableOpacity>
                 </View>
               </View>
@@ -457,6 +548,43 @@ const styles = StyleSheet.create({
     fontWeight: '400',
     color: '#888888',
     paddingVertical: 4,
+  },
+  // Photos added: small squares under the line, a cross to take one out, « + » for another.
+  photoRow: {
+    flexDirection: 'row',
+    gap: 10,
+    marginTop: 12,
+    marginLeft: 38,
+  },
+  photoThumb: {
+    width: 64,
+    height: 64,
+    borderRadius: 12,
+    overflow: 'hidden',
+    backgroundColor: '#FFFFFF',
+  },
+  photoImage: {
+    width: '100%',
+    height: '100%',
+  },
+  photoRemove: {
+    position: 'absolute',
+    top: 4,
+    right: 4,
+    width: 22,
+    height: 22,
+    borderRadius: 11,
+    backgroundColor: 'rgba(0, 0, 0, 0.65)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  photoAdd: {
+    borderWidth: 1.5,
+    borderColor: '#F26522',
+    borderStyle: 'dashed',
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: '#FFFFFF',
   },
   orangeChevronBtn: {
     width: 22,
