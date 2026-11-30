@@ -51,6 +51,11 @@ export function SideMenuModal({ visible, onClose }: SideMenuModalProps) {
     setShowLogoutModal(true);
   };
 
+  const handleLogin = () => {
+    onClose();
+    router.push('/login');
+  };
+
   const handleNavigateProfile = () => {
     onClose();
     router.push('/profile');
@@ -153,16 +158,17 @@ export function SideMenuModal({ visible, onClose }: SideMenuModalProps) {
                 </React.Fragment>
               ))}
 
+              {/* A guest has no session to close: « Se connecter » instead (as on the Profil screen). */}
               <TouchableOpacity
                 style={styles.menuItemRow}
-                onPress={handleLogout}
+                onPress={account ? handleLogout : handleLogin}
                 activeOpacity={0.7}
                 accessibilityRole="button"
               >
                 <View style={styles.iconCircleBadge}>
-                  <Ionicons name="log-out-outline" size={18} color="#F26522" />
+                  <Ionicons name={account ? 'log-out-outline' : 'log-in-outline'} size={18} color="#F26522" />
                 </View>
-                <Text style={styles.menuItemText}>Se déconnecter</Text>
+                <Text style={styles.menuItemText}>{account ? 'Se déconnecter' : 'Se connecter'}</Text>
               </TouchableOpacity>
 
               {/* « Partager SIRA » card of the Figma design (node 772-4971, drawn 512 × 258):

@@ -92,7 +92,7 @@ export function LogoutModal({ visible, onClose, onConfirm }: LogoutModalProps) {
           {/* The character's speech bubble, its tail pointing down at him. */}
           <View style={styles.bubbleWrap}>
             <View style={styles.bubble}>
-              <Text style={styles.question}>ÊTES-VOUS SÛR DE{'\n'}VOULOIR VOUS{'\n'}DÉCONNECTER ?</Text>
+              <Text style={styles.question}>TU VEUX{'\n'}VRAIMENT TE{'\n'}DÉCONNECTER ?</Text>
               <View style={styles.buttonsRow}>
                 <TouchableOpacity
                   style={styles.pill}
