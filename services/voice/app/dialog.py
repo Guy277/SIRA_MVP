@@ -6,6 +6,7 @@ Le nouchi reste hors des consignes critiques (politique de voix SIRA v0.3).
 from __future__ import annotations
 
 import re
+from datetime import datetime, timezone
 from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from typing import Any, Callable
@@ -746,11 +747,32 @@ def _for_typed(text: str) -> str:
         "Tu peux le redire ?", "Tu peux le réécrire ?")
 
 
-def describe_journeys(result: dict, request: dict, intent: str) -> str:
+# Lignes fermées la nuit dans les données du réseau (dernière fermeture 22 h, ouverture 5 h), comme l'écran
+# d'accueil (mobile/lib/greeting.ts). Abidjan est à l'heure UTC.
+NIGHT_ONLY_TAXI = "À cette heure, les bus, gbakas et wôrô-wôrô ne roulent plus : seul le taxi est possible. "
+_SHARED_MODES = set(nz.MODE_LABELS) - {"taxi", "walk"}
+
+
+def _is_night(request: dict, now: datetime | None = None) -> bool:
+    when = now or datetime.now(timezone.utc)
+    if request.get("departureAt"):
+        try:
+            when = datetime.fromisoformat(str(request["departureAt"]).replace("Z", "+00:00"))
+        except ValueError:
+            pass
+    hour = when.astimezone(timezone.utc).hour if when.tzinfo else when.hour
+    return hour >= 22 or hour < 5
+
+
+def describe_journeys(result: dict, request: dict, intent: str, now: datetime | None = None) -> str:
     journeys = result.get("journeys") or []
     if not journeys:
         return NO_MATCHING_TRIP
     chosen, note = _choose(result, journeys, request)
+    # Vu le 2026-11-29 vers minuit : « le moins cher : le taxi, 6 100 francs » sans dire pourquoi. Seulement quand
+    # aucun trajet n'a de bus, gbaka, wôrô-wôrô ni bateau-bus, et qu'il fait nuit.
+    if _is_night(request, now) and not any(leg.get("mode") in _SHARED_MODES for j in journeys for leg in j.get("legs") or []):
+        note = note + NIGHT_ONLY_TAXI  # après « Je n'ai pas trouvé de trajet en gbaka. » s'il y en a un
     dest = (request.get("destination") or {}).get("name", "ta destination")
     duration = chosen.get("duration")
     walking = chosen.get("walking_minutes") or 0

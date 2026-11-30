@@ -799,6 +799,18 @@ class ConversationTest(unittest.TestCase):
         self.assertEqual(sure["context"]["pending_request"]["destination"]["name"], "Siporex")
         self.assertEqual(planner.calls, [])
 
+    def test_la_nuit_seul_le_taxi_est_explique(self):
+        from datetime import datetime, timezone
+        from services.voice.app.dialog import NIGHT_ONLY_TAXI, describe_journeys
+        taxi = {"journeys": [{"id": "t", "price": 6100, "duration": 44, "legs": [{"mode": "wait"}, {"mode": "taxi"}]}]}
+        bus = {"journeys": [{"id": "b", "price": 200, "duration": 50, "legs": [{"mode": "walk"}, {"mode": "sotra"}]}]}
+        request = {"destination": {"name": "Gonzagueville"}, "preference": "cheap"}
+        night, day = datetime(2026, 11, 30, 23, tzinfo=timezone.utc), datetime(2026, 11, 30, 10, tzinfo=timezone.utc)
+        self.assertIn(NIGHT_ONLY_TAXI, describe_journeys(taxi, request, "ask_cheapest", night))
+        self.assertNotIn("À cette heure", describe_journeys(taxi, request, "ask_cheapest", day))  # le jour : pas d'excuse
+        self.assertNotIn("À cette heure", describe_journeys(bus, request, "ask_cheapest", night))  # un bus roule encore
+        self.assertIn(NIGHT_ONLY_TAXI, describe_journeys(taxi, dict(request, departureAt="2026-11-30T23:30:00Z"), "ask_cheapest", day))  # l'heure de départ choisie compte, pas l'heure de la question
+
     def test_reponse_a_d_ou_tu_pars(self):
         planner = Planner()
         d = self.dialog(FakeNLU(), planner)
