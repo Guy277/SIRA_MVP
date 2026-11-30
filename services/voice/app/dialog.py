@@ -44,6 +44,10 @@ TYPED_AGAIN = "Pardon, je n'ai pas bien compris. Tu peux reformuler, ou me dire 
 _HELP = re.compile(r"\b(aide|aider|aidez|help|secours|tu sers a quoi|tu fais quoi|que sais tu faire|"
                    r"qu'est ce que tu (?:sais|peux) faire|comment ca marche|comment tu marches?)\b")
 PLACE_AGAIN = "Pardon, je n'ai pas bien compris le lieu. Tu peux le redire ?"
+# « Donne-moi l'état du trafic, si je dois sortir » classé hors sujet à 0,20 (vu le 2026-11-30) : ces mots disent une
+# question de trafic quand CamemBERT hésite ou répond hors sujet. Un signalement (« il y a un bouchon, je signale »)
+# garde son intention.
+_TRAFFIC = re.compile(r"\b(trafic|circulation|bouchons?|embouteillages?|ca bouche|ca roule|etat de la route|etat des routes)\b")
 WHERE_TO = "D'accord. Dis-moi où tu veux aller."
 STOP_NEEDS_DESTINATION = "Dis-moi ta destination, je te montre où prendre ton transport."
 NO_MATCHING_TRIP = "Je n'ai pas trouvé de trajet qui respecte ta demande. Essaie avec un autre budget ou un autre point de départ."
@@ -181,6 +185,8 @@ class VoiceDialog:
 
     def understand(self, text: str, position: dict | None = None, as_trip: bool = False) -> Understanding:
         intent, confidence, entities = self.nlu.predict(text)
+        if not as_trip and (intent in PLACE_ALONE_INTENTS or confidence < self.intent_min_confidence) and _TRAFFIC.search(norm(text)):
+            intent, confidence = "traffic_status", max(confidence, TRIP_INTENT_MIN_CONFIDENCE)
         if as_trip:
             # Relu comme un trajet : le lieu entendu devient la destination.
             intent, confidence = "navigate_to", max(confidence, self.intent_min_confidence)
@@ -358,6 +364,13 @@ class VoiceDialog:
             if fixed["origin"]:
                 return self._plan(u, fixed, prefix="D'accord. ")
             return self._reply(u, QUESTIONS["missing_origin"], context={"pending_request": fixed})
+        # « Je n'ai pas assez d'argent » puis « je veux aller à Cocody » : la phrase repart de zéro (préférence
+        # « équilibrée »), mais le « moins cher » et le budget déjà dits restent (vu le 2026-11-30 : taxi proposé).
+        if pending and u.intent in ROUTE_INTENTS and u.journey_request is not None:
+            if u.journey_request.get("preference", "balanced") == "balanced" and pending.get("preference") not in (None, "balanced"):
+                u.journey_request["preference"] = pending["preference"]
+            if not u.journey_request.get("budget") and pending.get("budget"):
+                u.journey_request["budget"] = pending["budget"]
         # « Oui » à « Tu veux dire Gonzagueville ? » sans position connue : il ne manque plus que le départ.
         if pending and pending.get("destination") and not pending.get("origin") and yes_no(text) == "yes":
             return self._reply(u, QUESTIONS["missing_origin"], context={"pending_request": pending})

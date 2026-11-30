@@ -140,6 +140,14 @@ def proper_names(text: str) -> set[str]:
     return found
 
 
+_PRICE = re.compile(r"(\d[\d   .]*\d|\d)\s*(?:francs|fcfa|f\b)", re.IGNORECASE)
+
+
+def prices(text: str) -> set[str]:
+    """Les prix d'un texte (« 1 800 francs » → « 1800 »)."""
+    return {re.sub(r"[^\d]", "", m.group(1)) for m in _PRICE.finditer(text or "")}
+
+
 def checked(draft: str, facts: str) -> str | None:
     """La rédaction du LLM si chaque nombre et chaque nom propre viennent des faits ; sinon la raison du refus."""
     extra_numbers = numbers(draft) - numbers(facts)
@@ -210,6 +218,18 @@ class Companion:
         if not last or not (last.get("destination") or {}).get("name") or context.get("pending_request"):
             return None
         u = self.dialog.understand(text, position)
+        # « Différence entre gbaka et wôrô ? » (un bouton de SIRA !) lu comme « ask_mode » relançait le trajet précédent
+        # (vu le 2026-11-30) : une question à laquelle une fiche de la FAQ répond n'est pas une suite de trajet.
+        knowledge = self.dialog.knowledge
+        hits = knowledge.search(text, 1) if knowledge else []
+        # Fiche presque identique seulement : « Et le plus rapide ? » ressemble à « À plus » (au revoir) à 0,64.
+        if hits and hits[0].score >= FAQ_STRONG:
+            return None
+        # « Donne-moi l'état du trafic » sans lieu, juste après un trajet : les signalements vers sa destination.
+        if u.intent == "traffic_status" and not (u.places.get("place") or u.places.get("destination")) and self.dialog.trips:
+            step("signalements")
+            reply, live = self.dialog.trips.place_status(last["destination"])
+            return self.dialog._reply(u, reply, sources=live, kind="info")
         if u.intent not in ROUTE_INTENTS or u.places.get("destination") or u.reasons and "missing_destination" not in u.reasons:
             return None
         request = dict(last)
@@ -302,6 +322,10 @@ class Companion:
             return
         draft = clean_reply(draft)
         refused = checked(draft, f"{facts}\n{text}")
+        # « Et le moins cher ? » reformulé sans le prix (vu le 2026-11-30) : un prix des faits doit rester.
+        forgotten = prices(facts) - numbers(draft)
+        if not refused and forgotten:
+            refused = f"prix oublié : {', '.join(sorted(forgotten))}"
         if refused:
             payload["companion"]["rejected"] = refused
             return

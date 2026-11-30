@@ -773,6 +773,21 @@ class ConversationTest(unittest.TestCase):
         self.assertEqual(go["kind"], "journeys")
         self.assertEqual((planner.calls[0]["destination"]["name"], planner.calls[0]["preference"]), ("Yopougon", "cheap"))
 
+    def test_le_moins_cher_garde_quand_la_destination_vient_en_phrase(self):
+        # Vu le 2026-11-30 : « j'ai pas assez d'argent » puis « je veux aller à Cocody » → taxi (« moins cher » oublié).
+        planner = Planner()
+        first = self.dialog(FixedNLU("ask_cheapest", 0.96), planner).ask("j'ai pas assez d'argent", POSITION)
+        self.dialog(FakeNLU(), planner).ask("je veux aller au plato", POSITION, first["context"])
+        self.assertEqual((planner.calls[-1]["destination"]["name"], planner.calls[-1]["preference"]), ("Plateau", "cheap"))
+
+    def test_etat_du_trafic_reconnu_par_ses_mots(self):
+        # Vu le 2026-11-30 : classé hors sujet à 0,20 → « Je suis SIRA, je t'aide pour tes déplacements ».
+        from services.voice.app.dialog import OTHER_REPLIES
+        out = self.dialog(FixedNLU("out_of_scope", 0.2)).ask("donne moi l'état du trafic ? si je dois sortir", POSITION)
+        self.assertEqual(out["reply_text"], OTHER_REPLIES["traffic_status"])
+        signal = self.dialog(FixedNLU("report_incident", 0.9)).understand("il y a un bouchon, je veux signaler")
+        self.assertEqual(signal.intent, "report_incident")  # un signalement garde son intention
+
     def test_lieu_propose_oui_ou_non(self):
         planner = Planner()
         first = self.dialog(FixedNLU("ask_cheapest", 0.95), planner).ask("le moins cher", POSITION)

@@ -208,6 +208,41 @@ class VerificationTest(unittest.TestCase):
         self.assertGreater(reply["reply_text"].index("Je te conseille"), 0)  # l'empathie d'abord
         self.assertTrue(reply["reply_text"].rstrip().endswith("?"))  # la relance ensuite
 
+    def test_reformulation_sans_le_prix_refusee(self):
+        # Vu le 2026-11-30 : « Le moins cher est le bus SOTRA 211, 81 minutes… » sans le prix.
+        c, _, _ = companion(llm=WritingLLM("Je te conseille le gbaka pour aller à Plateau, 42 minutes."), compose=True)
+        reply = c.chat("je vais au Plateau", position=POSITION)
+        self.assertFalse(reply["companion"]["composed"])
+        self.assertIn("prix oublié", reply["companion"]["rejected"])
+        self.assertIn("400 francs", reply["reply_text"])
+
+
+class SuiteDeTrajetTest(unittest.TestCase):
+    """Après un trajet, la question suivante (vu le 2026-11-30 sur le site)."""
+
+    def chat_after_trip(self, nlu_intent, text, confidence=0.91):
+        resolver = PlaceResolver(FIXTURES / "gazetteer_test.json")
+        planner, live = Planner(), FakeLive()
+        trips = TripAnswers(resolver, planner, live.impact, live.reports)
+        first = Companion(VoiceDialog(FakeNLU(), resolver, PLACE_THRESHOLD, PLACE_MARGIN, 0.5, planner, Knowledge(), trips))
+        trip = first.chat("je vais au Plateau", position=POSITION)
+        class Fixed:
+            def predict(self, said):
+                return nlu_intent, confidence, []
+        then = Companion(VoiceDialog(Fixed(), resolver, PLACE_THRESHOLD, PLACE_MARGIN, 0.5, planner, Knowledge(), trips))
+        return then.chat(text, position=POSITION, context=trip["context"]), planner
+
+    def test_question_de_la_faq_n_est_pas_une_suite_de_trajet(self):
+        # « Différence entre gbaka et wôrô ? » (ask_mode à 0,91) relançait le trajet vers Cocody.
+        reply, planner = self.chat_after_trip("ask_mode", "C'est quoi le coulé ?")
+        self.assertIn("categories.coule", reply["sources"])
+        self.assertEqual(len(planner.calls), 1)  # pas de nouveau calcul
+
+    def test_etat_du_trafic_sur_la_destination_en_cours(self):
+        reply, _ = self.chat_after_trip("out_of_scope", "donne moi l'état du trafic ? si je dois sortir", 0.2)
+        self.assertIn("Plateau", reply["reply_text"])
+        self.assertNotIn("Je suis SIRA", reply["reply_text"])
+
 
 class ApiCompagnonTest(unittest.TestCase):
     def test_chat_et_chat_en_direct(self):
