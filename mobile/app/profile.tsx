@@ -18,12 +18,15 @@ import { ACCOUNT_LINKS } from '@/lib/account-links';
 import { ProfilePhotoModal } from '@/components/profile-photo-modal';
 import { CustomBottomTabBar, useTabBarSpace } from '@/components/custom-bottom-tab-bar';
 import { useSession } from '@/lib/session';
+import { startInstall, useInstall } from '@/lib/install-app';
 
 interface MenuItem {
   id: string;
   title: string;
   iconName: keyof typeof Ionicons.glyphMap;
   onPress?: () => void;
+  // « Installer SIRA »: orange circle and « nouveau », to stand out from the other lines.
+  isNew?: boolean;
 }
 
 export default function ProfileScreen() {
@@ -31,6 +34,7 @@ export default function ProfileScreen() {
   const tabBarSpace = useTabBarSpace();
   const account = useSession()?.user;
   const router = useRouter();
+  const install = useInstall();
 
   const [showDeleteModal, setShowDeleteModal] = useState(false);
   const [showLogoutModal, setShowLogoutModal] = useState(false);
@@ -47,6 +51,8 @@ export default function ProfileScreen() {
       iconName: link.icon,
       onPress: () => router.push(link.href),
     })),
+    // The web app on the home screen (gone once installed, never in the store app).
+    ...(install.available ? [{ id: 'install', title: 'Installer SIRA', iconName: 'download-outline' as const, isNew: true, onPress: () => void startInstall() }] : []),
     account
       ? { id: 'logout', title: 'Se déconnecter', iconName: 'log-out-outline', onPress: () => setShowLogoutModal(true) }
       : { id: 'login', title: 'Se connecter', iconName: 'log-in-outline', onPress: () => router.push('/login') },
@@ -108,12 +114,13 @@ export default function ProfileScreen() {
                 accessibilityRole="button"
               >
                 {/* Left Icon Badge */}
-                <View style={[styles.iconCircle, styles.defaultIconCircle]}>
-                  <Ionicons name={item.iconName} size={20} color="#F26522" />
+                <View style={[styles.iconCircle, item.isNew ? styles.newIconCircle : styles.defaultIconCircle]}>
+                  <Ionicons name={item.iconName} size={20} color={item.isNew ? '#FFFFFF' : '#F26522'} />
                 </View>
 
                 {/* Title */}
                 <Text style={styles.menuTitle}>{item.title}</Text>
+                {item.isNew && <Text style={styles.newTag}>nouveau</Text>}
 
                 {/* Right Orange Chevron Circle */}
                 <View style={[styles.actionChevron, styles.defaultActionChevron]}>
@@ -275,6 +282,15 @@ const styles = StyleSheet.create({
   },
   defaultIconCircle: {
     backgroundColor: '#1A1A1A',
+  },
+  newIconCircle: {
+    backgroundColor: '#F26522',
+  },
+  newTag: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: '#F26522',
+    marginRight: 10,
   },
   menuTitle: {
     flex: 1,

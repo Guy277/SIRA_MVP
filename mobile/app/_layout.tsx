@@ -14,6 +14,7 @@ import { loadVoiceMode } from '@/lib/voice';
 import { SpeakingPill } from '@/components/speaking-pill';
 import { FollowedZoneAlerts } from '@/components/followed-zone-alerts';
 import { SuccessHost } from '@/components/success-card';
+import { InstallSheet } from '@/components/install-sheet';
 import { loadFollowedZones } from '@/lib/followed-zones';
 import { loadProfilePicture } from '@/lib/profile-picture';
 import { loadReportOpinions } from '@/lib/report-opinions';
@@ -261,6 +262,7 @@ export default function RootLayout() {
       <FollowedZoneAlerts />
       {/* « … avec succès » cards (favourites), above every screen. */}
       <SuccessHost />
+      <InstallSheet />
       <StatusBar style="light" />
     </>
   );
