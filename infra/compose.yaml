@@ -38,8 +38,13 @@ services:
       SIRA_ENV: ${SIRA_ENV:-production}
       # Signalements des voyageurs : gardés dans ce fichier, sur le volume api_runtime, d'un redémarrage à l'autre.
       SIRA_REPORTS_FILE: /app/runtime/reports.json
+      # Annuaire des lieux pour la recherche : les fichiers de l'assistant vocal, lus sur place (place-directory.ts).
+      SIRA_PLACES_FILE: /annuaire/gazetteer_v0.4.json
+      SIRA_PLACES_COMPLEMENTS: /annuaire-corrections/lieux_complements.json
     volumes:
       - ../data:/data:ro,Z
+      - ../services/models/voice/sira_models_v0.4:/annuaire:ro,z
+      - ../services/voice/knowledge:/annuaire-corrections:ro,z
       - api_runtime:/app/runtime:Z
     expose: ["4000"]
     depends_on:
@@ -87,7 +92,7 @@ services:
       # Vide : sira-small-ft (Whisper affiné SIRA) s'il est dans services/models/voice/whisper/, sinon small.
       VOICE_WHISPER_MODEL: ${VOICE_WHISPER_MODEL:-}
     volumes:
-      - ../services/models/voice:/models/voice:ro,Z
+      - ../services/models/voice:/models/voice:ro,z
       - voice_cache:/root/.cache:Z
     expose: ["8200"]
     restart: unless-stopped

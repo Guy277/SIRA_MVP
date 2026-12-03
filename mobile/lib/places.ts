@@ -225,6 +225,8 @@ export async function resolvePlace(title: string): Promise<Coordinates> {
   }
   const [first] = await searchPlaces(title);
   if (!first) throw new Error(`Lieu introuvable à Abidjan : « ${title} ».`);
+  // A journey is never computed to a place SIRA only guessed.
+  if (first.approximate) throw new Error(`Lieu introuvable : « ${title} ». Tu voulais dire ${first.title} ? Choisis-le dans la liste.`);
   rememberPlace(title, first.coordinates);
   return first.coordinates;
 }

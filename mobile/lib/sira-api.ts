@@ -77,7 +77,8 @@ export type JourneysResponse = {
   rejected?: unknown[];
 };
 
-export type PlaceResult = { title: string; subtitle: string; coordinates: Coordinates };
+// approximate: found despite a spelling mistake (« gonzaque » → Gonzagueville), never picked without the traveller.
+export type PlaceResult = { title: string; subtitle: string; coordinates: Coordinates; approximate?: boolean };
 
 export type TrafficReport = {
   id: string; type: string; title: string; description: string | null; location: string;
@@ -158,12 +159,13 @@ export async function apiJson<T>(path: string, init: RequestInit & { timeoutMs?:
 
 export async function searchPlaces(query: string): Promise<PlaceResult[]> {
   if (query.trim().length < 3) return [];
-  const data = await apiJson<{ features?: Array<{ geometry: { coordinates: [number, number] }; properties: Record<string, string> }> }>(
+  const data = await apiJson<{ features?: Array<{ geometry: { coordinates: [number, number] }; properties: Record<string, string> & { sira_approximate?: boolean } }> }>(
     `/mobility/search?q=${encodeURIComponent(query.trim())}`, { timeoutMs: 8_000 });
   return (data.features ?? []).map((feature) => ({
     title: feature.properties.name || feature.properties.street || query.trim(),
     subtitle: [feature.properties.district, feature.properties.city].filter(Boolean).join(', ') || 'Abidjan',
     coordinates: { longitude: feature.geometry.coordinates[0], latitude: feature.geometry.coordinates[1] },
+    approximate: feature.properties.sira_approximate === true,
   }));
 }
 

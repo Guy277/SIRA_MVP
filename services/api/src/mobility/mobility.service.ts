@@ -3,6 +3,9 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { TransportGraph, type AvoidArea, type NetworkJourney, type TransportFeature } from "./transport-graph";
 import { mapLayer } from "./map-layer";
+import { PhotonClient } from "./photon";
+import { loadPlaceDirectory, type PlaceDirectory } from "./place-directory";
+import { searchPlaces } from "./place-search";
 import { distanceToLineM } from "../reports/reports.service";
 import { combineConfidence, type SiraTransportMode, estimateRideDuration, estimateWait } from "./estimators";
 import { decodeValhallaShape, haversineKm, routePedestrian, type PedestrianRoute } from "./pedestrian-router";
@@ -214,7 +217,7 @@ export type MultimodalJourney = {
 @Injectable()
 export class MobilityService implements OnModuleInit {
   private readonly valhallaUrl = process.env.VALHALLA_URL ?? "http://valhalla:8002";
-  private readonly photonUrl = process.env.PHOTON_URL ?? "https://photon.komoot.io";
+  private readonly photon = new PhotonClient(process.env.PHOTON_URL ?? "https://photon.komoot.io");
   private readonly osrmUrl = process.env.OSRM_URL ?? "https://router.project-osrm.org";
   private readonly aiUrl = process.env.AI_URL ?? "http://ai:8000";
   private readonly allowRankingFallback = process.env.SIRA_ALLOW_RANKING_FALLBACK === "true";
@@ -230,6 +233,8 @@ export class MobilityService implements OnModuleInit {
   private readonly useGraphWorker = process.env.SIRA_GRAPH_WORKER === "true";
   private graphWorker?: GraphWorkerClient;
   private readonly pedestrianRouteCache = new Map<string, Promise<PedestrianRoute | null>>();
+  // Every place SIRA knows by itself (place-directory.ts), read once at start.
+  private placeDirectory?: PlaceDirectory;
   private readonly reverseCache = new Map<string, ReturnType<typeof pickLandmark>>();
 
   constructor(private readonly transportRepository: TransportRepository) {}
@@ -239,6 +244,11 @@ export class MobilityService implements OnModuleInit {
     if (this.useGraphWorker) this.graphWorker = new GraphWorkerClient(this.transportDatasetPath(), warmRadiusKm);
     else this.getTransportGraph().warmUp(warmRadiusKm);
     this.getStopIndex();
+    this.getPlaceDirectory();
+  }
+
+  private getPlaceDirectory() {
+    return this.placeDirectory ??= loadPlaceDirectory(this.dataRoot);
   }
 
   private routeGraph(...args: Parameters<TransportGraph["route"]>): Promise<NetworkJourney | null> {
@@ -253,10 +263,7 @@ export class MobilityService implements OnModuleInit {
 
   async searchPlaces(query: string) {
     if (!query || query.trim().length < 2) throw new BadRequestException("La recherche doit contenir au moins 2 caractères.");
-    const params = new URLSearchParams({ q: `${query}, Abidjan, Côte d'Ivoire`, limit: "6", lang: "fr", lon: "-4.0083", lat: "5.3484" });
-    const response = await fetch(`${this.photonUrl}/api/?${params}`);
-    if (!response.ok) throw new BadRequestException("Le service de recherche est temporairement indisponible.");
-    return response.json();
+    return searchPlaces(query, this.getPlaceDirectory(), this.photon);
   }
 
   // Names the traveller's position after the most telling landmark nearby
@@ -266,12 +273,14 @@ export class MobilityService implements OnModuleInit {
     const key = `${latitude.toFixed(4)},${longitude.toFixed(4)}`;
     const cached = this.reverseCache.get(key);
     if (cached) return cached;
-    const params = new URLSearchParams({ lat: String(latitude), lon: String(longitude), lang: "fr", limit: "10", radius: "0.3" });
-    let features: Array<{ properties?: Record<string, string> }> = [];
-    try {
-      const response = await fetch(`${this.photonUrl}/reverse?${params}`, { signal: AbortSignal.timeout(6_000) });
-      if (response.ok) features = ((await response.json()) as { features?: typeof features }).features ?? [];
-    } catch { /* service indisponible : repli sur une position approximative */ }
+    const features = await this.photon.reverse(latitude, longitude);
+    // No answer: the nearest place SIRA knows, not kept in memory (the outside service names streets too).
+    if (!features) {
+      const near = this.getPlaceDirectory().nearest(latitude, longitude, 300);
+      return near
+        ? { title: near.title, subtitle: near.commune ?? "Abidjan", kind: "landmark", lat: latitude, lon: longitude }
+        : pickLandmark([], latitude, longitude);
+    }
     const place = pickLandmark(features, latitude, longitude);
     if (this.reverseCache.size > 500) this.reverseCache.clear();
     this.reverseCache.set(key, place);

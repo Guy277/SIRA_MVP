@@ -71,7 +71,7 @@ export const SIRA_ABIDJAN_LOCATIONS: LocationItem[] = [
   },
   {
     id: 'loc-4',
-    title: 'Yopougon Sipores',
+    title: 'Yopougon Siporex',
     subtitle: 'Yopougon, Autoroute du Nord, Abidjan',
     duration: '28 min',
     iconName: 'navigate-outline',
@@ -113,7 +113,7 @@ export const SIRA_ABIDJAN_LOCATIONS: LocationItem[] = [
   },
   {
     id: 'loc-10',
-    title: 'Riviera 2 Anono',
+    title: 'Riviera 2',
     subtitle: 'Cocody, Boulevard Hassan II, Abidjan',
     duration: '25 min',
     iconName: 'location-outline',
@@ -167,9 +167,11 @@ export function LocationSuggestionsList({
     );
   });
 
-  // Real places from the SIRA API (Photon / OpenStreetMap), debounced.
+  // Real places from the SIRA API (its own directory, completed by OpenStreetMap), debounced.
+  // answer: for which text the server has answered, and whether it could.
   const [results, setResults] = React.useState<PlaceResult[]>([]);
   const [searching, setSearching] = React.useState(false);
+  const [answer, setAnswer] = React.useState<{ text: string; failed: boolean } | null>(null);
   React.useEffect(() => {
     const text = query.trim();
     if (text.length < 3) return;
@@ -177,8 +179,8 @@ export function LocationSuggestionsList({
     const timer = setTimeout(() => {
       setSearching(true);
       searchPlaces(text)
-        .then((places) => { if (!cancelled) setResults(places); })
-        .catch(() => { if (!cancelled) setResults([]); })
+        .then((places) => { if (!cancelled) { setResults(places); setAnswer({ text, failed: false }); } })
+        .catch(() => { if (!cancelled) { setResults([]); setAnswer({ text, failed: true }); } })
         .finally(() => { if (!cancelled) setSearching(false); });
     }, 350);
     return () => { cancelled = true; clearTimeout(timer); };
@@ -410,6 +412,14 @@ export function LocationSuggestionsList({
           </TouchableOpacity>
         ))}
 
+        {/* Nothing found, or no answer: said plainly, an empty list looks like a place that does not exist. */}
+        {answer && answer.text === query.trim() && results.length === 0 && (answer.failed || filteredLocations.length === 0) && (
+          <Text style={styles.searchMessage} accessibilityLiveRegion="polite">
+            {answer.failed ? 'La recherche ne répond pas. Vérifie ta connexion' : `Aucun lieu trouvé pour « ${answer.text} ». Vérifie l’orthographe`}
+            {openMap ? ', ou montre l’endroit avec « Carte ».' : '.'}
+          </Text>
+        )}
+
         {/* Frequent places shortcuts */}
         {filteredLocations.filter((item) => !picking || knownPlace(item.title)).map((item) => (
           <TouchableOpacity
@@ -441,6 +451,13 @@ export function LocationSuggestionsList({
 }
 
 const styles = StyleSheet.create({
+  searchMessage: {
+    fontSize: 14,
+    lineHeight: 20,
+    color: '#000000',
+    paddingVertical: 16,
+    paddingHorizontal: 4,
+  },
   searchingIndicator: {
     marginVertical: 10,
   },
