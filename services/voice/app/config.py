@@ -128,3 +128,6 @@ DICTIONARY_PATH = _path("VOICE_DICTIONARY", KNOWLEDGE_DIR / "dictionnaire.csv")
 
 MAX_AUDIO_BYTES = int(_float("VOICE_MAX_AUDIO_BYTES", 5 * 1024 * 1024))
 MAX_AUDIO_SECONDS = _float("VOICE_MAX_AUDIO_SECONDS", 30.0)
+# Phrases écoutées ou en attente en même temps. Une transcription occupe tout le processeur (~10 s sur le serveur de
+# test) : au-delà, mieux vaut proposer d'écrire tout de suite que faire attendre une minute.
+MAX_LISTENING = max(1, int(_float("VOICE_MAX_LISTENING", 3)))

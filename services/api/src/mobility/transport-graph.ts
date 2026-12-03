@@ -86,6 +86,33 @@ class MinHeap {
   get size() { return this.priorities.length; }
 }
 
+// The lines at a given minute of the day: running or not, what boarding costs (wait, and the fare for « cheap »), and the
+// quickest ride between two neighbouring nodes whatever the line, aboard or still to board.
+type Service = {
+  lineOpen: Uint8Array; wait: Float64Array; fare: Float64Array;
+  arrivals: { start: Int32Array; from: Int32Array; ride: Float64Array; board: Float64Array };
+};
+const MAX_KEPT = 64;
+const MAX_TRANSFERS = 6;
+function keep<T>(cache: Map<string, T>, key: string, build: () => T): T {
+  const known = cache.get(key);
+  if (known !== undefined) return known;
+  const value = build();
+  if (cache.size >= MAX_KEPT) cache.delete(cache.keys().next().value!);
+  cache.set(key, value);
+  return value;
+}
+
+// Positions of the values grouped by key (0 to keys - 1): those of key k are order[start[k]] to order[start[k + 1] - 1].
+function groupBy(keyOfValue: Int32Array, keys: number) {
+  const start = new Int32Array(keys + 1); const order = new Int32Array(keyOfValue.length);
+  for (const key of keyOfValue) start[key + 1] += 1;
+  for (let key = 0; key < keys; key += 1) start[key + 1] += start[key];
+  const next = start.slice();
+  keyOfValue.forEach((key, value) => { order[next[key]] = value; next[key] += 1; });
+  return { start, order };
+}
+
 // The graph in numbers, built once. A « place » is a node with a line serving it (aboard that line), or a node on
 // foot: before the first ride (START) or after a change (WALK). A search state is a place and a number of changes.
 type Compact = {
@@ -94,7 +121,11 @@ type Compact = {
   walkPlace: Int32Array; startPlace: Int32Array;
   edgeStart: Int32Array; edgeTarget: Int32Array; edgeLine: Int32Array; edgeMinutes: Float64Array; edges: Edge[];
 };
-type Transfers = { start: Int32Array; target: Int32Array; distanceKm: Float64Array; minutes: Float64Array };
+type Transfers = {
+  start: Int32Array; target: Int32Array; distanceKm: Float64Array; minutes: Float64Array;
+  // The walks arriving at each node.
+  arrivals: { start: Int32Array; from: Int32Array; minutes: Float64Array };
+};
 
 const keyOf = ([lon, lat]: Coordinate) => `${lon.toFixed(5)},${lat.toFixed(5)}`;
 export const distanceKm = (a: Coordinate, b: Coordinate) => {
@@ -122,12 +153,20 @@ export class TransportGraph {
   private readonly spatialGrid = new Map<string, string[]>();
   private compactGraph?: Compact;
   private readonly transfersByRadius = new Map<number, Transfers>();
+  // Kept from one search to the next: a request runs several with the same ends and the same hour, and people
+  // in the same room ask at the same time.
+  private readonly distancesTo = new Map<string, Float64Array>();
+  private readonly services = new Map<string, Service>();
+  private readonly remainingTo = new Map<string, Float64Array>();
+  private directedEdges = 0;
+  private work?: { distances: Float64Array; previousState: Int32Array; previousStep: Int32Array; fewestChanges: Uint8Array; touched: number[] };
   private readonly nearbyNodeCache = new Map<string, Array<{ key: string; distanceKm: number }>>();
   private readonly gridDegrees = 0.003;
   private lastExploredStates = 0;
 
   constructor(features: TransportFeature[]) {
     for (const feature of features) this.addFeature(feature);
+    for (const edges of this.adjacency.values()) this.directedEdges += edges.length;
     for (const [key, coordinate] of this.coordinates) {
       const bucket = this.gridKey(coordinate);
       if (!this.spatialGrid.has(bucket)) this.spatialGrid.set(bucket, []);
@@ -136,117 +175,104 @@ export class TransportGraph {
   }
 
   get stats() {
-    return { nodes: this.coordinates.size, directedEdges: Array.from(this.adjacency.values()).reduce((sum, edges) => sum + edges.length, 0), pedestrianTransferRadiusM: 350, lastExploredStates: this.lastExploredStates };
+    return { nodes: this.coordinates.size, directedEdges: this.directedEdges, pedestrianTransferRadiusM: 350, lastExploredStates: this.lastExploredStates };
   }
 
   route(origin: { lat: number; lon: number }, destination: { lat: number; lon: number }, strategy: Strategy = "balanced", options: { maxAccessDistanceM?: number; maxTransferDistanceM?: number; maxTransfers?: number; serviceDate?: Date; avoidAreas?: AvoidArea[] } = {}): NetworkJourney | null {
     if (!this.coordinates.size) return null;
     const originCoordinate: Coordinate = [origin.lon, origin.lat]; const destinationCoordinate: Coordinate = [destination.lon, destination.lat];
-    const start = this.nearestNode(originCoordinate); const finish = this.nearestNode(destinationCoordinate);
+    const graph = this.compact(); const { nodeKeys } = graph; const nodes = nodeKeys.length;
+    const fromOrigin = this.kilometresTo(originCoordinate); const toDestination = this.kilometresTo(destinationCoordinate);
+    const nearest = (kilometres: Float64Array) => { let best = 0; for (let node = 1; node < nodes; node += 1) if (kilometres[node] < kilometres[best]) best = node; return best; };
+    const start = nearest(fromOrigin); const finish = nearest(toDestination);
     const maxAccessKm = (options.maxAccessDistanceM ?? 1500) / 1000;
     const maxTransferKm = Math.min(0.8, (options.maxTransferDistanceM ?? 350) / 1000);
-    if (!start || !finish || start.distanceKm > maxAccessKm || finish.distanceKm > maxAccessKm) return null;
+    if (fromOrigin[start] > maxAccessKm || toDestination[finish] > maxAccessKm) return null;
 
-    // Collect multiple egress candidate nodes within egress radius so A* can exit
-    // even when the geometrically nearest node is only reachable via a transfer.
-    const egressRadiusKm = maxAccessKm;
-    const egressCandidates = new Map<string, number>(); // key → distanceKm to destination
-    for (const [key, coord] of this.coordinates) {
-      const d = distanceKm(coord, destinationCoordinate);
-      if (d <= egressRadiusKm) egressCandidates.set(key, d);
-    }
-    if (!egressCandidates.size) egressCandidates.set(finish.key, finish.distanceKm);
-
+    const accessCost = (d: number) => { const walk = estimateWalkingDuration(d).value; return walk + (strategy === "min_walking" ? walk * 8 : 0); };
     // Nodes inside a community-reported blocking area cannot be ridden through,
     // transferred to or used as an exit.
     const avoided = this.nodesInside(options.avoidAreas ?? []);
-    for (const key of avoided) egressCandidates.delete(key);
-    if (!egressCandidates.size) return null;
+    const blocked = new Uint8Array(nodes); for (const key of avoided) blocked[graph.nodeIndex.get(key)!] = 1;
+    // Every node within the egress radius is an exit, so A* can leave the network even when
+    // the geometrically nearest node is only reachable via a transfer.
+    const exitCost = new Float64Array(nodes).fill(Number.POSITIVE_INFINITY); let exits = 0;
+    for (let node = 0; node < nodes; node += 1) if (toDestination[node] <= maxAccessKm && !blocked[node]) { exitCost[node] = accessCost(toDestination[node]); exits += 1; }
+    if (!exits) return null;
 
     // Access candidates mirror the egress ones: the nearest node of every line within
     // walking reach, each starting with its own walk. With only the single nearest node,
     // a dense area left a direct line 400 m away unreachable behind a closer one.
     // Lines are boarded within a realistic walk (600 m, about 8 minutes); starting from every
     // line up to the 1.5 km fallback radius multiplied the search until it gave up.
-    const accessCandidates = new Map<string, number>(); // key → distanceKm from origin
-    const nearestPerLine = new Map<string, { key: string; distanceKm: number }>();
+    const nearestPerLine = new Map<string, number>(); // line → node
     const boardingRadiusKm = Math.min(maxAccessKm, 0.6);
-    for (const [key, coord] of this.coordinates) {
-      if (avoided.has(key)) continue;
-      const d = distanceKm(coord, originCoordinate);
-      if (d > boardingRadiusKm) continue;
-      for (const lineId of this.nodeLines.get(key) ?? []) {
+    for (let node = 0; node < nodes; node += 1) {
+      if (blocked[node] || fromOrigin[node] > boardingRadiusKm) continue;
+      for (const lineId of this.nodeLines.get(nodeKeys[node]) ?? []) {
         const best = nearestPerLine.get(lineId);
-        if (!best || d < best.distanceKm) nearestPerLine.set(lineId, { key, distanceKm: d });
+        if (best === undefined || fromOrigin[node] < fromOrigin[best]) nearestPerLine.set(lineId, node);
       }
     }
-    for (const { key, distanceKm: d } of nearestPerLine.values()) accessCandidates.set(key, d);
-    if (!accessCandidates.size) accessCandidates.set(start.key, start.distanceKm);
+    const accessNodes = nearestPerLine.size ? new Set(nearestPerLine.values()) : new Set([start]);
 
-    const maxTransfers = options.maxTransfers ?? 3;
+    // The size of the search follows this number: a value from outside cannot make it explode.
+    const asked = options.maxTransfers ?? 3;
+    const maxTransfers = Number.isFinite(asked) ? Math.max(0, Math.min(MAX_TRANSFERS, Math.floor(asked))) : 3;
     const serviceDate = options.serviceDate ?? new Date();
-    const accessCost = (d: number) => { const walk = estimateWalkingDuration(d).value; return walk + (strategy === "min_walking" ? walk * 8 : 0); };
-    const graph = this.compact(); const changes = this.transfers(maxTransferKm); const levels = maxTransfers + 1;
+    const changes = this.transfers(maxTransferKm); const levels = maxTransfers + 1;
     const { placeNode, placeLine, walkPlace, startPlace, edgeStart, edgeTarget, edgeLine, edgeMinutes } = graph;
-    const nodes = graph.nodeKeys.length; const lines = graph.lineIds.length;
-    // Opening hours, waits and fares depend only on the line for a given search.
-    const lineOpen = new Uint8Array(lines); const boardingMinutes = new Float64Array(lines);
-    graph.lineEdge.forEach((edge, line) => {
-      lineOpen[line] = isServiceOpen(edge.openingHours, serviceDate) ? 1 : 0;
-      boardingMinutes[line] = estimateWait(edge.mode, edge.frequency, edge.frequencyExceptions, serviceDate).value;
-    });
-    const farePenalty = new Float64Array(lines);
-    if (strategy === "cheap") graph.lineEdge.forEach((edge, line) => { farePenalty[line] = estimateFare(edge.mode, 5, edge.lineId).value / 100 * 3.5; });
-    const heuristic = new Float64Array(nodes); const exitCost = new Float64Array(nodes).fill(Number.POSITIVE_INFINITY); const blocked = new Uint8Array(nodes);
-    graph.nodeKeys.forEach((key, node) => {
-      heuristic[node] = distanceKm(this.coordinates.get(key)!, destinationCoordinate) / 24 * 60;
-      if (avoided.has(key)) blocked[node] = 1;
-      const egress = egressCandidates.get(key);
-      if (egress !== undefined) exitCost[node] = accessCost(egress);
-    });
-    const total = graph.places * levels;
-    const distances = new Float64Array(total).fill(Number.POSITIVE_INFINITY); const visited = new Uint8Array(total);
-    const previousState = new Int32Array(total).fill(-1);
-    const previousStep = new Int32Array(total); // edge number, or -1 - transfer number
+    const { lineOpen, wait: boardingMinutes, fare: farePenalty, arrivals } = this.serviceAt(graph, serviceDate, strategy === "cheap");
+    // What is left at the very least, from each node aboard (0 to nodes - 1) and on foot (nodes and after).
+    const search = () => this.remainingMinutes(graph, changes, arrivals, exitCost, blocked, strategy === "min_walking" ? 9 : 1);
+    // Many people in one room go to the same few places.
+    const remaining = avoided.size ? search()
+      : keep(this.remainingTo, [destinationCoordinate, maxAccessKm, maxTransferKm, strategy, serviceDate.getUTCHours(), serviceDate.getUTCMinutes()].join("|"), search);
+    const { distances, previousState, previousStep, fewestChanges, touched } = this.workspace(graph.places);
     const heap = new MinHeap();
-    for (const [key, d] of accessCandidates) {
-      const node = graph.nodeIndex.get(key)!; const state = startPlace[node] * levels; const cost = accessCost(d);
-      distances[state] = cost; heap.push(cost + heuristic[node], state);
+    for (const node of accessNodes) {
+      const state = startPlace[node] * levels; const cost = accessCost(fromOrigin[node]);
+      if (remaining[nodes + node] === Number.POSITIVE_INFINITY) continue;
+      distances[state] = cost; previousState[state] = -1; touched.push(state); heap.push(cost + remaining[nodes + node], state);
     }
     let finishState = -1; let bestEgressDistKm = Number.POSITIVE_INFINITY; let bestTotal = Number.POSITIVE_INFINITY; let explored = 0;
     while (heap.size && explored < 180_000) {
       const priority = heap.top; const state = heap.pop();
-      // The heuristic never overestimates, so no remaining state can beat the best exit found.
+      // What is left is never overestimated, so no other state can beat the best exit found.
       if (priority >= bestTotal) break;
-      if (visited[state]) continue;
-      visited[state] = 1; explored += 1;
-      const currentDistance = distances[state]; const place = Math.floor(state / levels); const changesMade = state - place * levels;
+      const place = Math.floor(state / levels); const changesMade = state - place * levels;
+      // Already here as early with no more changes: whatever comes next was possible from there.
+      if (changesMade >= fewestChanges[place]) continue;
+      fewestChanges[place] = changesMade; explored += 1;
+      const currentDistance = distances[state];
       const node = placeNode[place]; const aboard = placeLine[place] >= 0;
       // Every egress candidate reached while riding is a possible exit; its cost
       // includes the final walk so a closer stop further down the line can win.
       if (aboard && exitCost[node] !== Number.POSITIVE_INFINITY) {
         const reached = currentDistance + exitCost[node];
-        if (reached < bestTotal) { bestTotal = reached; finishState = state; bestEgressDistKm = egressCandidates.get(graph.nodeKeys[node])!; }
+        if (reached < bestTotal) { bestTotal = reached; finishState = state; bestEgressDistKm = toDestination[node]; }
       }
       // A line switch is only valid after a distinct, preselected walking connector: aboard, only the same line's edges.
       for (let edge = edgeStart[place]; edge < edgeStart[place + 1]; edge += 1) {
         const line = edgeLine[edge]; const target = edgeTarget[edge]; const to = placeNode[target];
-        if (!lineOpen[line] || blocked[to]) continue;
+        if (!lineOpen[line] || blocked[to] || remaining[to] === Number.POSITIVE_INFINITY) continue;
         const nextDistance = currentDistance + edgeMinutes[edge] + (aboard ? 0 : boardingMinutes[line]) + (aboard ? 0 : farePenalty[line]);
         const next = target * levels + changesMade;
-        if (nextDistance < distances[next]) {
-          distances[next] = nextDistance; previousState[next] = state; previousStep[next] = edge; heap.push(nextDistance + heuristic[to], next);
+        if (nextDistance < distances[next] && changesMade < fewestChanges[target]) {
+          if (distances[next] === Number.POSITIVE_INFINITY) touched.push(next);
+          distances[next] = nextDistance; previousState[next] = state; previousStep[next] = edge; heap.push(nextDistance + remaining[to], next);
         }
       }
       if (aboard && changesMade < maxTransfers) {
         for (let change = changes.start[place]; change < changes.start[place + 1]; change += 1) {
           const to = changes.target[change];
-          if (blocked[to]) continue;
+          if (blocked[to] || remaining[nodes + to] === Number.POSITIVE_INFINITY) continue;
           const minutes = changes.minutes[change];
           const nextDistance = currentDistance + minutes + 2 + (strategy === "min_walking" ? minutes * 8 : 0);
           const next = walkPlace[to] * levels + changesMade + 1;
           if (nextDistance < distances[next]) {
-            distances[next] = nextDistance; previousState[next] = state; previousStep[next] = -1 - change; heap.push(nextDistance + heuristic[to], next);
+            if (distances[next] === Number.POSITIVE_INFINITY) touched.push(next);
+            distances[next] = nextDistance; previousState[next] = state; previousStep[next] = -1 - change; heap.push(nextDistance + remaining[nodes + to], next);
           }
         }
       }
@@ -264,7 +290,7 @@ export class TransportGraph {
     }
     path.reverse();
     const accessNodeKey = nodeOf(current);
-    const accessDistKm = accessCandidates.get(accessNodeKey) ?? start.distanceKm;
+    const accessDistKm = fromOrigin[graph.nodeIndex.get(accessNodeKey)!];
 
     const legs: NetworkLeg[] = []; const transfers: NetworkTransfer[] = []; let pendingWalk: WalkPrevious | null = null;
     for (const step of path) {
@@ -293,7 +319,7 @@ export class TransportGraph {
     const accessWalk = estimateWalkingDuration(accessDistKm);
     // Determine actual egress node from the finishState (may differ from finish.key)
     const egressNodeKey = nodeOf(finishState);
-    const egressDistKm = egressCandidates.get(egressNodeKey) ?? bestEgressDistKm;
+    const egressDistKm = bestEgressDistKm;
     const egressWalk = estimateWalkingDuration(egressDistKm);
     const transferMinutes = transfers.reduce((sum, transfer) => sum + transfer.durationMinutes + transfer.interchangeBufferMinutes, 0);
     const transferP90 = transfers.reduce((sum, transfer) => sum + estimateWalkingDuration(transfer.distanceKm).p90 + transfer.interchangeBufferMinutes, 0);
@@ -399,6 +425,76 @@ export class TransportGraph {
     };
     return this.compactGraph;
   }
+  // Opening hours and waits depend on the minute of the day only (estimators.ts), fares on the line.
+  private serviceAt(graph: Compact, date: Date, cheap: boolean): Service {
+    return keep(this.services, `${date.getUTCHours()}:${date.getUTCMinutes()}|${cheap}`, () => {
+      const lines = graph.lineIds.length; const nodes = graph.nodeKeys.length;
+      const lineOpen = new Uint8Array(lines); const wait = new Float64Array(lines); const fare = new Float64Array(lines);
+      graph.lineEdge.forEach((edge, line) => {
+        lineOpen[line] = isServiceOpen(edge.openingHours, date) ? 1 : 0;
+        wait[line] = estimateWait(edge.mode, edge.frequency, edge.frequencyExceptions, date).value;
+        if (cheap) fare[line] = estimateFare(edge.mode, 5, edge.lineId).value / 100 * 3.5;
+      });
+      const pairs = new Map<number, { from: number; to: number; ride: number; board: number }>();
+      for (let from = 0; from < nodes; from += 1) {
+        for (let edge = graph.edgeStart[graph.walkPlace[from]]; edge < graph.edgeStart[graph.walkPlace[from] + 1]; edge += 1) {
+          const line = graph.edgeLine[edge];
+          if (!lineOpen[line]) continue;
+          const to = graph.placeNode[graph.edgeTarget[edge]]; const ride = graph.edgeMinutes[edge]; const board = ride + wait[line] + fare[line];
+          const pair = pairs.get(from * nodes + to);
+          if (!pair) pairs.set(from * nodes + to, { from, to, ride, board });
+          else { pair.ride = Math.min(pair.ride, ride); pair.board = Math.min(pair.board, board); }
+        }
+      }
+      const rides = [...pairs.values()]; const { start, order } = groupBy(Int32Array.from(rides, (pair) => pair.to), nodes);
+      return { lineOpen, wait, fare, arrivals: { start, from: Int32Array.from(order, (index) => rides[index].from), ride: Float64Array.from(order, (index) => rides[index].ride), board: Float64Array.from(order, (index) => rides[index].board) } };
+    });
+  }
+  // Same arrays for every search (one at a time), large: only what the last one wrote is cleared.
+  private workspace(places: number) {
+    const work = this.work ??= {
+      distances: new Float64Array(places * (MAX_TRANSFERS + 1)).fill(Number.POSITIVE_INFINITY), previousState: new Int32Array(places * (MAX_TRANSFERS + 1)),
+      previousStep: new Int32Array(places * (MAX_TRANSFERS + 1)), // edge number, or -1 - transfer number
+      fewestChanges: new Uint8Array(places), touched: [],
+    };
+    for (const state of work.touched) work.distances[state] = Number.POSITIVE_INFINITY;
+    work.touched.length = 0; work.fewestChanges.fill(255);
+    return work;
+  }
+  private kilometresTo(point: Coordinate) {
+    return keep(this.distancesTo, point.join(","), () => Float64Array.from(this.coordinates.values(), (coordinate) => distanceKm(coordinate, point)));
+  }
+  // The least time left to the destination from every node, changes not counted and any line boarded at will: never
+  // more than the real one. With it the search goes straight to the destination (5 to 100 times fewer states than with
+  // the distance as the crow flies). Backwards from the exits: aboard (node) and on foot (nodes + node, still to board).
+  private remainingMinutes(graph: Compact, changes: Transfers, arrivals: Service["arrivals"], exitCost: Float64Array, blocked: Uint8Array, walkFactor: number) {
+    const nodes = graph.nodeKeys.length;
+    const least = new Float64Array(nodes * 2).fill(Number.POSITIVE_INFINITY); const done = new Uint8Array(nodes * 2); const heap = new MinHeap();
+    const reach = (state: number, minutes: number) => { if (minutes < least[state]) { least[state] = minutes; heap.push(minutes, state); } };
+    for (let node = 0; node < nodes; node += 1) if (exitCost[node] !== Number.POSITIVE_INFINITY && !blocked[node]) reach(node, exitCost[node]);
+    while (heap.size) {
+      const state = heap.pop();
+      if (done[state]) continue;
+      done[state] = 1;
+      const minutes = least[state];
+      if (state < nodes) {
+        if (blocked[state]) continue;
+        const { start, from, ride, board } = arrivals;
+        for (let arrival = start[state]; arrival < start[state + 1]; arrival += 1) {
+          reach(from[arrival], minutes + ride[arrival]);
+          reach(nodes + from[arrival], minutes + board[arrival]);
+        }
+      } else {
+        const node = state - nodes; const { start, from, minutes: walk } = changes.arrivals;
+        if (blocked[node]) continue;
+        for (let arrival = start[node]; arrival < start[node + 1]; arrival += 1) reach(from[arrival], minutes + walk[arrival] * walkFactor + 2);
+      }
+    }
+    // A hair more (under a thousandth of a second): between two equal ways, the one nearest its end comes first, instead
+    // of following every equivalent line side by side.
+    for (let state = 0; state < least.length; state += 1) least[state] *= 1 + 1e-9;
+    return least;
+  }
   // From each node aboard a line: the 3 nearest nodes of other lines within the radius.
   private transfers(radiusKm: number): Transfers {
     const known = this.transfersByRadius.get(radiusKm);
@@ -415,7 +511,17 @@ export class TransportGraph {
       }
     }
     start[graph.places] = target.length;
-    const built = { start, target: Int32Array.from(target), distanceKm: Float64Array.from(km), minutes: Float64Array.from(km, (d) => estimateWalkingDuration(d).value) };
+    const minutes = Float64Array.from(km, (d) => estimateWalkingDuration(d).value);
+    const pairs = new Map<number, { from: number; to: number; minutes: number }>();
+    for (let place = 0; place < graph.places; place += 1) {
+      const from = graph.placeNode[place];
+      for (let change = start[place]; change < start[place + 1]; change += 1) pairs.set(from * graph.nodeKeys.length + target[change], { from, to: target[change], minutes: minutes[change] });
+    }
+    const walks = [...pairs.values()]; const grouped = groupBy(Int32Array.from(walks, (walk) => walk.to), graph.nodeKeys.length);
+    const built: Transfers = {
+      start, target: Int32Array.from(target), distanceKm: Float64Array.from(km), minutes,
+      arrivals: { start: grouped.start, from: Int32Array.from(grouped.order, (walk) => walks[walk].from), minutes: Float64Array.from(grouped.order, (walk) => walks[walk].minutes) },
+    };
     this.transfersByRadius.set(radiusKm, built);
     return built;
   }
@@ -436,10 +542,5 @@ export class TransportGraph {
       this.nearbyNodeCache.set(nearbyKey, nearby);
     }
     return nearby;
-  }
-  private nearestNode(target: Coordinate) {
-    let nearest: { key: string; distanceKm: number } | null = null;
-    for (const [key, coordinate] of this.coordinates) { const distance = distanceKm(target, coordinate); if (!nearest || distance < nearest.distanceKm) nearest = { key, distanceKm: distance }; }
-    return nearest;
   }
 }

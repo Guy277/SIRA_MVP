@@ -318,7 +318,7 @@ class Companion:
         draft = self.llm.write(COMPOSE_SYSTEM, user, max_tokens=120, timeout_s=self.compose_timeout_s)
         payload["companion"]["seconds"] = round(time.perf_counter() - start, 2)
         if not draft:
-            payload["companion"]["rejected"] = "délai dépassé ou LLM indisponible"
+            payload["companion"]["rejected"] = "délai dépassé, LLM occupé ou indisponible"
             return
         draft = clean_reply(draft)
         refused = checked(draft, f"{facts}\n{text}")

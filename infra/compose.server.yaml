@@ -12,6 +12,7 @@
 services:
   caddy:
     image: docker.io/library/caddy:2-alpine
+    cpu_shares: 4096
     ports:
       - "80:80"
       - "443:443"
@@ -30,6 +31,7 @@ services:
     restart: unless-stopped
 
   nginx:
+    cpu_shares: 4096
     # Plus de port 8080 : seul Caddy parle à Nginx, sur le réseau privé des conteneurs.
     ports: !reset []
     volumes:
@@ -43,8 +45,20 @@ services:
       CORS_ORIGIN: https://${SIRA_DOMAIN}
       # Profilage des trajets : utile en local, inutile sur le serveur de test.
       SIRA_JOURNEY_PROFILING: "false"
+      # Codes de connexion par adresse en 10 minutes : toute une salle partage la même (20 par défaut dans le code).
+      # À REBAISSER quand les codes partiront par SMS payants (Orange). Chaque numéro reste limité à 3 codes.
+      SIRA_OTP_REQUESTS_PER_IP: ${SIRA_OTP_REQUESTS_PER_IP:-400}
+    # Quand les 2 processeurs sont pleins, les trajets et l'appli passent avant la voix (1024 : part normale).
+    cpu_shares: 4096
+
+  engine:
+    cpu_shares: 2048
+
+  # Valhalla (marche) garde la part normale, déjà au-dessus de la voix : changer sa configuration le recréerait, et il
+  # pourrait retélécharger et reconstruire toute la carte.
 
   community:
+    cpu_shares: 2048
     environment:
       COMMUNITY_DATABASE_URL: postgresql+psycopg://sira:${POSTGRES_PASSWORD}@postgres:5432/sira
 
@@ -65,8 +79,10 @@ services:
       - ../services/models/llm:/models:ro,Z
     expose: ["8080"]
     restart: unless-stopped
+    cpu_shares: 256
 
   voice:
+    cpu_shares: 512
     environment:
       VOICE_LLM_URL: http://llm:8080
       VOICE_LLM_ROLE: reformuler

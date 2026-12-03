@@ -15,6 +15,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -100,6 +101,7 @@ class LocalLLM:
         self.url = url.rstrip("/")
         self.timeout_s, self.max_tokens = timeout_s, max_tokens
         self._post = post or _post_json
+        self._writing = threading.Lock()
 
     def _payload(self, text: str, saved_places: list[dict], in_trip: bool, max_tokens: int) -> dict:
         return {
@@ -128,7 +130,16 @@ class LocalLLM:
         return False
 
     def write(self, system: str, user: str, max_tokens: int = 120, timeout_s: float | None = None) -> str | None:
-        """Une rédaction simple, sans outil (compagnon, companion.py) ; None si le LLM ne répond pas à temps."""
+        """Une rédaction simple, sans outil (compagnon, companion.py) ; None si le LLM ne répond pas à temps.
+        Il rédige une réponse à la fois : déjà pris, il rend la main aussitôt, et la réponse sûre part sans attendre."""
+        if not self._writing.acquire(blocking=False):
+            return None
+        try:
+            return self._write(system, user, max_tokens, timeout_s)
+        finally:
+            self._writing.release()
+
+    def _write(self, system: str, user: str, max_tokens: int, timeout_s: float | None) -> str | None:
         # Température 0 et sans réflexion : réglages des mesures du 2026-11-30 (les modèles qui « réfléchissent »
         # épuisaient leurs jetons avant d'écrire la réponse).
         payload = {"messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],

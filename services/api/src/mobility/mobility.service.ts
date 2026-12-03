@@ -19,7 +19,7 @@ const stopName = (stop: StopMention | null | undefined) => (stop?.on_line ? stop
 import { classifyTransferDistance, SIRA_WALK, type WalkConnectorKind } from "./walk-config";
 import { JourneyProfiler } from "./journey-profiler";
 import { TransportRepository } from "./transport.repository";
-import { GraphWorkerClient } from "./graph-client";
+import { GraphWorkerPool } from "./graph-client";
 
 type Point = { lat: number; lon: number; name?: string };
 export type JourneyRequest = {
@@ -231,7 +231,7 @@ export class MobilityService implements OnModuleInit {
   private transportMapLayer?: ReturnType<typeof mapLayer>;
   // Off-thread graph search keeps the API responsive during a search.
   private readonly useGraphWorker = process.env.SIRA_GRAPH_WORKER === "true";
-  private graphWorker?: GraphWorkerClient;
+  private graphWorker?: GraphWorkerPool;
   private readonly pedestrianRouteCache = new Map<string, Promise<PedestrianRoute | null>>();
   // Every place SIRA knows by itself (place-directory.ts), read once at start.
   private placeDirectory?: PlaceDirectory;
@@ -241,7 +241,7 @@ export class MobilityService implements OnModuleInit {
 
   onModuleInit() {
     const warmRadiusKm = SIRA_WALK.maxTransferDistanceM >= 800 ? 0.8 : SIRA_WALK.maxTransferDistanceM / 1000;
-    if (this.useGraphWorker) this.graphWorker = new GraphWorkerClient(this.transportDatasetPath(), warmRadiusKm);
+    if (this.useGraphWorker) this.graphWorker = new GraphWorkerPool(this.transportDatasetPath(), warmRadiusKm);
     else this.getTransportGraph().warmUp(warmRadiusKm);
     this.getStopIndex();
     this.getPlaceDirectory();

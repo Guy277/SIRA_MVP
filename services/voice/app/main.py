@@ -13,6 +13,7 @@ import logging
 import threading
 import time
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
@@ -118,6 +119,27 @@ def warm_speech(state) -> None:
             state.spoken.prepare([*(sentence for reply in FIXED_REPLIES for sentence in split_sentences(reply)), *FIXED_REPLIES])
 
 
+TOO_MANY_VOICES = "Beaucoup de monde parle à SIRA en ce moment. Écris-moi ta demande, ou réessaie dans un instant."
+
+
+class Listener:
+    """Une phrase écoutée à la fois, quelques-unes en attente, jamais plus. Les transcriptions ont leur propre fil :
+    sinon quarante voix en même temps bloqueraient aussi le chat écrit et la voix de SIRA pour tout le monde."""
+
+    def __init__(self, places: int):
+        self.places, self.present = places, 0  # lu et modifié seulement par la boucle asyncio
+        self._ear = ThreadPoolExecutor(max_workers=1, thread_name_prefix="voice-ecoute")
+
+    async def listen(self, *args) -> dict:
+        if self.present >= self.places:
+            raise HTTPException(503, detail=TOO_MANY_VOICES)
+        self.present += 1
+        try:
+            return await asyncio.get_running_loop().run_in_executor(self._ear, lambda: hear(*args))
+        finally:
+            self.present -= 1
+
+
 def hear(state, audio: bytes, unsure: Callable[[str], bool]) -> dict:
     """Parakeet d'abord ; Whisper quand Parakeet n'a rien entendu ou que `unsure(texte)` dit que ce n'est pas sûr.
     Le transcript dit quel moteur a été retenu et le temps de chacun."""
@@ -216,12 +238,15 @@ def create_app(nlu=None, planner=None, live=None) -> FastAPI:
                 payload["tts_error"] = str(error)
         return payload
 
+    listener = Listener(config.MAX_LISTENING)
+
     @app.get("/health")
     @app.get("/voice/health")
     def health():
         s = app.state
         return {"status": "ok" if s.dialog else "degraded", "service": "sira-voice", "version": "0.4.0",
                 "components": {"nlu": s.dialog is not None, "models_dir": str(config.MODELS_DIR), "places": len(s.resolver), "faq": len(s.knowledge),
+                               "listening": {"now": listener.present, "max": listener.places},
                                "asr": {"model": config.WHISPER_NAME, "local": config.WHISPER_MODEL != config.WHISPER_NAME, "loaded": s.asr.loaded,
                                        "mode": "parakeet + whisper en secours" if s.fast_asr else "whisper",
                                        "parakeet_loaded": bool(s.fast_asr and s.fast_asr.loaded)},
@@ -266,7 +291,9 @@ def create_app(nlu=None, planner=None, live=None) -> FastAPI:
         heard_places = ctx_raw_passthrough(places)
         unsure = (lambda text: dialog().needs_better_hearing(text, position, heard_places)) if app.state.dialog else (lambda text: False)
         try:
-            transcript = await run_in_threadpool(hear, app.state, data, unsure)
+            transcript = await listener.listen(app.state, data, unsure)
+        except HTTPException:  # trop de voix à la fois
+            raise
         except SpeechUnavailable as error:
             raise HTTPException(503, detail=str(error)) from error
         except ValueError as error:
@@ -329,7 +356,9 @@ def create_app(nlu=None, planner=None, live=None) -> FastAPI:
         # Parakeet a-t-il bien entendu ? Pas sûr d'un lieu ou de l'intention : Whisper réécoute la même phrase.
         unsure = (lambda text: dialog().needs_better_hearing(text, position, heard_places)) if app.state.dialog else (lambda text: False)
         try:
-            transcript = await run_in_threadpool(hear, app.state, data, unsure)
+            transcript = await listener.listen(app.state, data, unsure)
+        except HTTPException:  # trop de voix à la fois
+            raise
         except SpeechUnavailable as error:
             raise HTTPException(503, detail=str(error)) from error
         except ValueError as error:
@@ -364,7 +393,9 @@ def create_app(nlu=None, planner=None, live=None) -> FastAPI:
         # « oui », « non », « deux cents francs » : Whisper seulement si Parakeet n'a compris ni oui/non ni un prix.
         unclear = lambda text: yes_no(text) is None and parse_amount(text) is None  # noqa: E731
         try:
-            transcript = await run_in_threadpool(hear, app.state, data, unclear)
+            transcript = await listener.listen(app.state, data, unclear)
+        except HTTPException:
+            raise
         except SpeechUnavailable as error:
             raise HTTPException(503, detail=str(error)) from error
         except Exception as error:
