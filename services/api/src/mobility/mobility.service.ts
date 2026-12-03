@@ -1,7 +1,7 @@
 import { BadRequestException, Injectable, OnModuleInit, ServiceUnavailableException } from "@nestjs/common";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { TransportGraph, type AvoidArea, type NetworkJourney, type TransportFeature } from "./transport-graph";
+import { searchOf, TransportGraph, type AvoidArea, type NetworkJourney, type TransportFeature } from "./transport-graph";
 import { mapLayer } from "./map-layer";
 import { PhotonClient } from "./photon";
 import { loadPlaceDirectory, type PlaceDirectory } from "./place-directory";
@@ -993,8 +993,16 @@ export class MobilityService implements OnModuleInit {
       avoidAreas,
     };
     const strategies = ["fast", "balanced", "cheap", "min_transfers", "min_walking"] as const;
+    // Each different search runs once per request, whatever the strategies that need it.
+    const searches = new Map<string, Promise<NetworkJourney | null>>();
+    const searchNetwork = (strategy: (typeof strategies)[number], unwalkable: AvoidArea[] = []) => {
+      const key = `${searchOf(strategy)}|${JSON.stringify(unwalkable)}`;
+      const known = searches.get(key) ?? this.routeGraph(request.origin, request.destination, searchOf(strategy), { ...graphOptions, avoidAreas: [...avoidAreas, ...unwalkable] });
+      searches.set(key, known);
+      return known;
+    };
     const networks = await profiler.measureAsync("transport_graph_search", () =>
-      Promise.all(strategies.map(async (strategy) => ({ strategy, result: await this.routeGraph(request.origin, request.destination, strategy, graphOptions) })))
+      Promise.all(strategies.map(async (strategy) => ({ strategy, result: await searchNetwork(strategy) })))
     );
 
     const candidates: Array<Record<string, unknown>> = [];
@@ -1032,7 +1040,7 @@ const signatures = new Set<string>();
       let candidate: Awaited<ReturnType<MobilityService["toNetworkCandidate"]>> = null;
       for (let attempt = 0; attempt < 3 && result; attempt += 1) {
         if (attempt === 0 && unwalkableStops.length && usesUnwalkableStop(result)) {
-          result = await this.routeGraph(request.origin, request.destination, strategy, { ...graphOptions, avoidAreas: [...avoidAreas, ...unwalkableStops] });
+          result = await searchNetwork(strategy, unwalkableStops);
           if (!result) break;
         }
         const rejection: { node: [number, number] | null } = { node: null };
@@ -1048,7 +1056,7 @@ const signatures = new Set<string>();
         if (candidate || !rejection.node || attempt === 2) break;
         const [lon, lat] = rejection.node;
         unwalkableStops.push({ lon, lat, radiusM: 40 });
-        result = await profiler.measureAsync("transport_graph_retry", () => this.routeGraph(request.origin, request.destination, strategy, { ...graphOptions, avoidAreas: [...avoidAreas, ...unwalkableStops] }));
+        result = await profiler.measureAsync("transport_graph_retry", () => searchNetwork(strategy, unwalkableStops));
       }
       if (!candidate || !result) continue;
       const signature = result.legs.map(l => l.lineId).join("->");

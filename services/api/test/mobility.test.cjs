@@ -11,7 +11,7 @@ const {
   resolveHeadwayMinutes,
 } = require("../dist/mobility/estimators.js");
 const { routePedestrian } = require("../dist/mobility/pedestrian-router.js");
-const { TransportGraph } = require("../dist/mobility/transport-graph.js");
+const { TransportGraph, searchOf } = require("../dist/mobility/transport-graph.js");
 const { classifyTransferDistance } = require("../dist/mobility/walk-config.js");
 
 const baseSegment = (overrides) => ({
@@ -1537,4 +1537,20 @@ test("la couche « Lignes SIRA » recolle les tronçons, simplifie le tracé et 
     geometry: { type: "MultiLineString", coordinates: [[[-4.0000001, 5.3], [-3.99, 5.3]], [[-3.99, 5.3], [-3.98, 5.3]]] } }]);
   assert.deepEqual(layer.features[0].properties, { code: "06", name: "bus 06", sira_mode: "SOTRA_BUS" });
   assert.deepEqual(layer.features[0].geometry.coordinates, [[[-4, 5.3], [-3.98, 5.3]]]);
+});
+
+// Une demande de trajet ne lance que les recherches différentes (mobility.service.ts) : celles que searchOf réunit
+// doivent donner le même trajet, sur un réseau où la correspondance, le prix et la marche s'opposent.
+test("searchOf : « rapide », « équilibré » et « moins de correspondances » sont la même recherche", () => {
+  const line = (line_id, sira_mode, coordinates) => ({ properties: { line_id, sira_mode, name: line_id }, geometry: { type: "LineString", coordinates } });
+  const graph = new TransportGraph([
+    line("direct-lent", "SOTRA_BUS", [[-4.02, 5.3], [-4.02, 5.33], [-3.99, 5.33], [-3.96, 5.3]]),
+    line("rapide-1", "WORO_WORO", [[-4.0205, 5.3], [-4.0, 5.3], [-3.99, 5.3]]),
+    line("rapide-2", "GBAKA", [[-3.9898, 5.3005], [-3.97, 5.3], [-3.9605, 5.3]]),
+  ]);
+  const route = (strategy) => graph.route({ lat: 5.2995, lon: -4.021 }, { lat: 5.2995, lon: -3.96 }, strategy, { maxAccessDistanceM: 800, maxTransferDistanceM: 400, serviceDate: new Date("2026-12-04T10:00:00Z") });
+  assert.deepEqual(route("fast").legs.map((leg) => leg.lineId), ["rapide-1", "rapide-2"]);
+  for (const strategy of ["fast", "balanced", "cheap", "min_transfers", "min_walking"]) assert.deepEqual(route(strategy), route(searchOf(strategy)), strategy);
+  assert.deepEqual([...new Set(["fast", "balanced", "cheap", "min_transfers", "min_walking"].map(searchOf))], ["fast", "cheap", "min_walking"]);
+  assert.deepEqual(route("fast"), route("fast"), "une recherche n'en change pas une autre");
 });
