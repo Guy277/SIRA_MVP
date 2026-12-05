@@ -49,6 +49,8 @@ const EXCLUDED = [
   /^services\/[^/]+\/dist\//,
   /\.db$/,
   /^services\/community\/data\//,
+  // Signalements, lieux et photos des essais locaux : le serveur garde les siens sur le volume api_runtime.
+  /^services\/api\/runtime\//,
   /^data\/abidjan-master\.zip$/,
   /^infra\/server\.env$/,
 ];
