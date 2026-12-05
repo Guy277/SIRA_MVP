@@ -47,9 +47,15 @@ export type NetworkJourney = {
 };
 
 export type Strategy = "fast" | "balanced" | "cheap" | "min_transfers" | "min_walking";
-// Only the fare (« cheap ») and the walk (« min_walking ») change the costs of a search: the three others are one and
-// the same, so a journey request runs it once (mobility.service.ts).
-export const searchOf = (strategy: Strategy): Strategy => strategy === "cheap" || strategy === "min_walking" ? strategy : "fast";
+// Each strategy has its own costs, so each is its own search (a journey request runs each once, mobility.service.ts):
+// « cheap » counts the fare, « balanced » and « min_walking » the walk, « min_transfers » every change. Until
+// 2026-12-05 « balanced » and « min_transfers » were the same search as « fast » (the change penalty never applied):
+// a request then found one or two journeys by the network, too few for « Debout » to have a middle ground.
+export const searchOf = (strategy: Strategy): Strategy => strategy;
+// SIRA's own choices (2026-12-05), not measured values: one minute on foot weighs 3 in « balanced » (9 in
+// « min_walking », as before) and each change adds 15 minutes in « min_transfers ».
+const WALK_FACTOR: Record<Strategy, number> = { fast: 1, cheap: 1, min_transfers: 1, balanced: 3, min_walking: 9 };
+const CHANGE_PENALTY_MINUTES = 15;
 
 // Smallest priority first; two parallel arrays rather than one object per entry.
 class MinHeap {
@@ -189,7 +195,8 @@ export class TransportGraph {
     const maxTransferKm = Math.min(0.8, (options.maxTransferDistanceM ?? 350) / 1000);
     if (fromOrigin[start] > maxAccessKm || toDestination[finish] > maxAccessKm) return null;
 
-    const accessCost = (d: number) => { const walk = estimateWalkingDuration(d).value; return walk + (strategy === "min_walking" ? walk * 8 : 0); };
+    const walkFactor = WALK_FACTOR[strategy] ?? 1; const changePenalty = strategy === "min_transfers" ? CHANGE_PENALTY_MINUTES : 0;
+    const accessCost = (d: number) => estimateWalkingDuration(d).value * walkFactor;
     // Nodes inside a community-reported blocking area cannot be ridden through,
     // transferred to or used as an exit.
     const avoided = this.nodesInside(options.avoidAreas ?? []);
@@ -224,7 +231,8 @@ export class TransportGraph {
     const { placeNode, placeLine, walkPlace, startPlace, edgeStart, edgeTarget, edgeLine, edgeMinutes } = graph;
     const { lineOpen, wait: boardingMinutes, fare: farePenalty, arrivals } = this.serviceAt(graph, serviceDate, strategy === "cheap");
     // What is left at the very least, from each node aboard (0 to nodes - 1) and on foot (nodes and after).
-    const search = () => this.remainingMinutes(graph, changes, arrivals, exitCost, blocked, strategy === "min_walking" ? 9 : 1);
+    // The change penalty is left out: what is left stays a lower bound, so the search still finds the best journey.
+    const search = () => this.remainingMinutes(graph, changes, arrivals, exitCost, blocked, walkFactor);
     // Many people in one room go to the same few places.
     const remaining = avoided.size ? search()
       : keep(this.remainingTo, [destinationCoordinate, maxAccessKm, maxTransferKm, strategy, serviceDate.getUTCHours(), serviceDate.getUTCMinutes()].join("|"), search);
@@ -268,7 +276,7 @@ export class TransportGraph {
           const to = changes.target[change];
           if (blocked[to] || remaining[nodes + to] === Number.POSITIVE_INFINITY) continue;
           const minutes = changes.minutes[change];
-          const nextDistance = currentDistance + minutes + 2 + (strategy === "min_walking" ? minutes * 8 : 0);
+          const nextDistance = currentDistance + minutes * walkFactor + 2 + changePenalty;
           const next = walkPlace[to] * levels + changesMade + 1;
           if (nextDistance < distances[next]) {
             if (distances[next] === Number.POSITIVE_INFINITY) touched.push(next);
