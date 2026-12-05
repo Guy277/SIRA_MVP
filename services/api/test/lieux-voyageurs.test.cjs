@@ -181,3 +181,58 @@ test("classement : un lieu seulement « signalé » ne passe jamais devant les a
   ]).map((l) => l.id);
   assert.deepEqual(ordre, ["verifie", "ferme_loin", "signale"]);
 });
+
+// Un petit JPEG : SOI, APP0, APP1 (EXIF avec une fausse position GPS), puis SOS et ses données, EOI.
+const segment = (marqueur, corps) => Buffer.concat([Buffer.from([0xff, marqueur]), Buffer.from([(corps.length + 2) >> 8, (corps.length + 2) & 0xff]), corps]);
+const JPEG = Buffer.concat([
+  Buffer.from([0xff, 0xd8]),
+  segment(0xe0, Buffer.from("JFIF\0\x01\x01\0\0\x01\0\x01\0\0", "latin1")),
+  segment(0xe1, Buffer.from("Exif\0\0GPS 5.2955N 4.0062W", "latin1")),
+  segment(0xda, Buffer.alloc(10, 2)), Buffer.from([0x12, 0x34, 0xff, 0xd9]),
+]);
+
+test("photos d'un bon coin : par ceux qui l'ont vu, 3 au plus, sans position GPS", () => {
+  const v = nouveau();
+  const { id } = v.signaler(alloco(), "a", [], JOUR(0));
+  assert.throws(() => v.ajouterPhoto(id, "b", JPEG, JOUR(0)), /Moi aussi je l'ai vu/); // b n'a rien dit du lieu
+  assert.throws(() => v.ajouterPhoto(id, "a", Buffer.from("pas une image"), JOUR(0)), /JPEG/);
+  assert.equal(v.ajouterPhoto(id, "a", JPEG, JOUR(0)).photos, 1);
+  assert.equal(v.photo(id, 0, JOUR(0)).includes(Buffer.from("GPS")), false);
+  v.completer(id, {}, "b", JOUR(1));
+  v.ajouterPhoto(id, "b", JPEG, JOUR(1));
+  assert.equal(v.ajouterPhoto(id, "a", JPEG, JOUR(1)).photos, 3);
+  assert.throws(() => v.ajouterPhoto(id, "b", JPEG, JOUR(1)), /3 photos/);
+  assert.throws(() => v.photo(id, 3, JOUR(1)), /introuvable/);
+  assert.equal(v.preuves(id, JOUR(1)).photos, 3);
+});
+
+test("photos d'un bon coin : effacées avec le lieu, et tout de suite si le commerçant le demande", () => {
+  const dossier = fs.mkdtempSync(path.join(os.tmpdir(), "sira-lieux-photos-"));
+  const fichier = path.join(dossier, "lieux-voyageurs.json");
+  try {
+    const v = new LieuxVoyageurs(fichier, SPECIALITES);
+    const garde = v.signaler(alloco(), "a", [], JOUR(0)).id;
+    const retire = v.signaler(alloco({ nom: "Garba FICTIF", specialite: "garba", lat: nord(200) }), "a", [], JOUR(0)).id;
+    v.ajouterPhoto(garde, "a", JPEG, JOUR(0));
+    v.ajouterPhoto(retire, "a", JPEG, JOUR(0));
+    const photo = (id) => path.join(dossier, "lieux-photos", `${id}-0.jpg`);
+    assert.equal(fs.existsSync(photo(garde)) && fs.existsSync(photo(retire)), true);
+    v.signalerContenu(retire, "c", "commercant", JOUR(1));
+    assert.equal(fs.existsSync(photo(retire)), false);
+    // Repris au redémarrage ; 30 jours sans preuve : le lieu s'efface, sa photo aussi.
+    const relu = new LieuxVoyageurs(fichier, SPECIALITES);
+    assert.equal(relu.photo(garde, 0, JOUR(1)).length > 0, true);
+    relu.signaler(alloco({ nom: "Autre lieu FICTIF", lat: nord(400) }), "d", [], JOUR(JOURS_EFFACEMENT + 1));
+    assert.equal(fs.existsSync(photo(garde)), false);
+    assert.throws(() => relu.photo(garde, 0, JOUR(JOURS_EFFACEMENT + 1)), /introuvable/);
+  } finally {
+    fs.rmSync(dossier, { recursive: true, force: true });
+  }
+});
+
+test("service : seuls les lieux des voyageurs reçoivent des photos ; « Gbofloto, beignets »", () => {
+  const service = new LieuxService(depot, garde, new LieuxConfirmations(null), nouveau());
+  assert.throws(() => service.ajouterPhoto("l_maquis", "a", JPEG), /voyageurs/);
+  const gbofloto = service.categories().categories.find((c) => c.id === "saveurs").sousFiltres.find((f) => f.id === "gbofloto");
+  assert.equal(gbofloto.libelle, "Gbofloto, beignets");
+});

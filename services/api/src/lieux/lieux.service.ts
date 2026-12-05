@@ -16,7 +16,7 @@ export const CATEGORIES_CARTE = [
   {
     id: "saveurs", libelle: "Saveurs du coin", icone: "food", sousFiltres: [
       { id: "choukouya", libelle: "Choukouya" }, { id: "banane_braisee", libelle: "Banane braisée" },
-      { id: "alloco", libelle: "Alloco" }, { id: "garba", libelle: "Garba" }, { id: "gbofloto", libelle: "Gbofloto" },
+      { id: "alloco", libelle: "Alloco" }, { id: "garba", libelle: "Garba" }, { id: "gbofloto", libelle: "Gbofloto, beignets" },
       { id: "crecre", libelle: "Crécré" }, { id: "placali", libelle: "Placali" }, { id: "maquis", libelle: "Maquis" },
       { id: "autre", libelle: "Autre" },
     ],
@@ -198,6 +198,16 @@ export class LieuxService {
   temoigner(id: string, entree: EntreeSignalement, voyageurId: string) {
     if (this.voyageurs.statutDe(id)) return { voyageurs: this.voyageurs.completer(id, entree, voyageurId) };
     return this.repondreEncoreLa(id, voyageurId, true);
+  }
+
+  // Photos des lieux signalés par les voyageurs (« Les bons coins ») ; les autres lieux n'en reçoivent pas.
+  ajouterPhoto(id: string, voyageurId: string, image: unknown) {
+    if (!this.voyageurs.statutDe(id)) throw new NotFoundException("Seuls les lieux signalés par les voyageurs reçoivent des photos.");
+    return { voyageurs: this.voyageurs.ajouterPhoto(id, voyageurId, image) };
+  }
+
+  photo(id: string, rang: number) {
+    return this.voyageurs.photo(id, rang);
   }
 
   signalerContenu(id: string, voyageurId: string, raison: unknown) {

@@ -1,7 +1,7 @@
 // Lieux du quotidien sur la carte d'accueil (rangée de catégories, comme Google Maps) : client de
 // l'API /lieux et mise en forme. Les lieux, les trajets et leur ordre viennent du serveur ; ici on
 // ne fait qu'afficher.
-import { apiJson, type Coordinates } from '@/lib/sira-api';
+import { apiBaseUrl, apiJson, type Coordinates } from '@/lib/sira-api';
 import { formatDuration, formatPrice } from '@/lib/journey-format';
 
 export type CategorieLieu = 'saveurs' | 'pharmacie' | 'point_orange' | 'marche' | 'ecole' | 'mosquee' | 'eglise' | 'sante';
@@ -55,6 +55,7 @@ export type PreuvesVoyageurs = {
   moments: { id: string; libelle: string; nb: number }[];
   prix: { medianeF: number; nb: number; majLe: string } | null;
   commentaires: { texte: string; le: string }[];
+  photos?: number; // absent d'un serveur d'avant les photos
 };
 export type ReglesSignalement = {
   categories: CategorieLieu[];
@@ -124,6 +125,14 @@ export const signalerLieu = (lieu: NouveauLieu) => apiJson<ReponseSignalement>('
 // « Moi aussi je l'ai vu » (ou « C'est bien celui-ci »).
 export const temoignerLieu = (id: string, temoignage: Temoignage) =>
   apiJson<{ voyageurs?: PreuvesVoyageurs }>(`/lieux/${encodeURIComponent(id)}/temoignage`, { method: 'POST', body: JSON.stringify(temoignage) });
+// Photo d'un lieu signalé par les voyageurs, par quelqu'un qui en a parlé (signalé ou « Moi aussi je l'ai vu ») :
+// le JPEG lui-même, sans sa position GPS (retirée par le serveur). 60 s pour un réseau mobile lent.
+export const MAX_PHOTOS_LIEU = 3;
+export const ajouterPhotoLieu = (id: string, photo: Blob | File) =>
+  apiJson<{ voyageurs?: PreuvesVoyageurs }>(`/lieux/${encodeURIComponent(id)}/photos`, {
+    method: 'POST', body: photo as unknown as BodyInit, headers: { 'content-type': 'image/jpeg' }, timeoutMs: 60_000,
+  });
+export const photoLieuUrl = (id: string, rang: number) => `${apiBaseUrl()}/lieux/${encodeURIComponent(id)}/photos/${rang}`;
 export const signalerContenuLieu = (id: string, raison: RaisonContenu) =>
   apiJson<{ statut: StatutVoyageurs; masque: boolean }>(`/lieux/${encodeURIComponent(id)}/contenu`, { method: 'POST', body: JSON.stringify({ raison }) });
 
@@ -176,7 +185,7 @@ export const LIBELLE_CATEGORIE: Record<CategorieLieu, string> = {
 };
 export const LIBELLE_SPECIALITE: Record<string, string> = {
   choukouya: 'Choukouya', banane_braisee: 'Banane braisée', alloco: 'Alloco', garba: 'Garba',
-  gbofloto: 'Gbofloto', crecre: 'Crécré', placali: 'Placali', maquis: 'Maquis',
+  gbofloto: 'Gbofloto, beignets', crecre: 'Crécré', placali: 'Placali', maquis: 'Maquis',
 };
 
 // Couleur des marqueurs par catégorie (orange SIRA pour la nourriture, vert pour la santé…).

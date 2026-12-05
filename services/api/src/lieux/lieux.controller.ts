@@ -1,4 +1,4 @@
-import { BadRequestException, Body, Controller, Get, Headers, HttpException, Param, Post, Query } from "@nestjs/common";
+import { BadRequestException, Body, Controller, Get, Header, Headers, HttpException, Param, Post, Query, Req, StreamableFile } from "@nestjs/common";
 import { Travellers } from "../community/travellers";
 import { RateLimiter } from "../rate-limit";
 import { ClassementService } from "./classement.service";
@@ -13,6 +13,7 @@ const GRAND_ABIDJAN = { minLat: 5.1, maxLat: 5.65, minLon: -4.35, maxLon: -3.7 }
 const reponsesParVoyageur = new RateLimiter(Number(process.env.SIRA_LIEUX_CONFIRMATIONS_PAR_HEURE ?? 30), 60 * 60_000);
 // Lieux signalés et témoignages : un lieu créé se voit de tous, donc peu par jour et par compte.
 const signalementsParVoyageur = new RateLimiter(Number(process.env.SIRA_LIEUX_SIGNALEMENTS_PAR_JOUR ?? 10), 24 * 60 * 60_000);
+const photosParVoyageur = new RateLimiter(Number(process.env.SIRA_LIEUX_PHOTOS_PAR_JOUR ?? 10), 24 * 60 * 60_000);
 const contenusParVoyageur = new RateLimiter(Number(process.env.SIRA_LIEUX_CONTENUS_PAR_JOUR ?? 20), 24 * 60 * 60_000);
 
 // Position d'arrivée envoyée avec « Tu l'as trouvé ? » ({ lat, lng }), ou null.
@@ -121,6 +122,21 @@ export class LieuxController {
     const voyageurId = await this.travellers.idFrom(authorization);
     if (!signalementsParVoyageur.allow(voyageurId)) throw new HttpException("Tu as déjà beaucoup témoigné aujourd'hui. Réessaie demain.", 429);
     return this.lieux.temoigner(id, corps ?? {}, voyageurId);
+  }
+
+  // Photo d'un lieu signalé par les voyageurs : le corps est le JPEG lui-même (image/jpeg, lu par main.ts).
+  @Post(":id/photos")
+  async ajouterPhoto(@Headers("authorization") authorization: string | undefined, @Param("id") id: string, @Req() requete: { body?: unknown }) {
+    const voyageurId = await this.travellers.idFrom(authorization);
+    if (!photosParVoyageur.allow(voyageurId)) throw new HttpException("Tu as déjà envoyé beaucoup de photos aujourd'hui. Réessaie demain.", 429);
+    return this.lieux.ajouterPhoto(id, voyageurId, requete.body);
+  }
+
+  // Une photo ne change jamais à son rang ; gardée peu de temps par le navigateur, car un lieu masqué ne la montre plus.
+  @Get(":id/photos/:rang")
+  @Header("content-type", "image/jpeg") @Header("cache-control", "public, max-age=600") @Header("x-content-type-options", "nosniff")
+  photo(@Param("id") id: string, @Param("rang") rang: string) {
+    return new StreamableFile(this.lieux.photo(id, Number(rang)));
   }
 
   // « Signaler ce contenu » : { raison: "faux" | "choquant" | "publicite" | "commercant" }.

@@ -20,7 +20,7 @@ import { currentToken } from '@/lib/session';
 import { viserLieu } from '@/lib/lieu-vise';
 import {
   COULEUR_CATEGORIE, ICONE_CATEGORIE, LIBELLE_CATEGORIE, LIBELLE_SPECIALITE, OUVERTURE, RAISONS_CONTENU,
-  confirmeParSources, dateCourte, ficheLieu, lignePreuves, nomsSources, repondreEncoreLa, signalerContenuLieu,
+  confirmeParSources, dateCourte, ficheLieu, lignePreuves, nomsSources, photoLieuUrl, repondreEncoreLa, signalerContenuLieu,
   type FicheLieu, type PreuvesVoyageurs, type RaisonContenu,
 } from '@/lib/lieux';
 import { formatPrice } from '@/lib/journey-format';
@@ -199,7 +199,7 @@ export default function LieuScreen() {
               <Info icone="medkit-outline" texte={`Source : ${fiche.garde.source}, semaine du ${dateCourte(fiche.garde.debut)} au ${dateCourte(fiche.garde.fin)}`} />
             ) : null}
             {fiche.voyageurs ? (
-              <Preuves preuves={fiche.voyageurs} onTemoigner={temoigner} />
+              <Preuves id={fiche.id} nom={fiche.nom} preuves={fiche.voyageurs} onTemoigner={temoigner} />
             ) : (
               <Info icone="checkmark-done-outline" texte={`${confirmeParSources(fiche.nbSources)} : ${nomsSources(fiche.sources)}`} />
             )}
@@ -263,10 +263,20 @@ const trouvesAvecSira = (nb: number) => `${nb} voyageur${nb > 1 ? 's y sont all�
 
 // Les preuves d'un lieu signalé par les voyageurs : l'étiquette, les chiffres (négatifs compris), puis ce que
 // les voyageurs en disent. Aucun nom : « un voyageur SIRA ».
-function Preuves({ preuves, onTemoigner }: { preuves: PreuvesVoyageurs; onTemoigner: () => void }) {
+function Preuves({ id, nom, preuves, onTemoigner }: { id: string; nom: string; preuves: PreuvesVoyageurs; onTemoigner: () => void }) {
   const fort = preuves.statut === 'verifie_recemment';
+  const photos = preuves.photos ?? 0;
   return (
     <View style={styles.preuves}>
+      {photos > 0 && (
+        // Photos des voyageurs : le lieu ou ce qu'on y vend, pour le reconnaître en arrivant.
+        <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.photosVoyageurs}>
+          {Array.from({ length: photos }, (_, rang) => (
+            <Image key={rang} source={{ uri: photoLieuUrl(id, rang) }} style={styles.photoVoyageur} contentFit="cover"
+              accessibilityLabel={`Photo ${rang + 1} de ${nom}, envoyée par un voyageur SIRA`} />
+          ))}
+        </ScrollView>
+      )}
       <View style={styles.preuvesTitre}>
         <Ionicons name={fort ? 'shield-checkmark' : preuves.statut === 'confirme' ? 'people' : 'flag-outline'} size={18} color={fort ? '#15803D' : '#C2410C'} />
         <Text style={[styles.statut, fort && styles.statutFort]}>{preuves.libelleStatut}</Text>
@@ -325,6 +335,8 @@ const styles = StyleSheet.create({
   carte: { height: 190, borderRadius: 18, overflow: 'hidden', marginBottom: 14 },
   carteInterne: { flex: 1 },
   photo: { height: 180, borderRadius: 18, marginBottom: 14 },
+  photosVoyageurs: { gap: 8, paddingBottom: 4 },
+  photoVoyageur: { width: 150, height: 112, borderRadius: 12, backgroundColor: '#FED7AA' },
   titreLigne: { flexDirection: 'row', alignItems: 'center', gap: 12 },
   pastille: { width: 44, height: 44, borderRadius: 22, justifyContent: 'center', alignItems: 'center' },
   titreTexte: { flex: 1 },

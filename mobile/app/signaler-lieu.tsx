@@ -2,9 +2,10 @@
 // carrefour) et dit ce qu'il a vu, avec des faits (étiquettes, moment, prix vu), jamais une note sur 5.
 // S'il existe déjà un lieu semblable tout près, SIRA demande « C'est bien celui-ci ? » : un seul lieu pour
 // plusieurs signalements. Avec ?id= : « Moi aussi je l'ai vu », le voyageur complète un lieu existant.
-// Pas de photo dans cette première version.
+// Jusqu'à 3 photos du lieu ou de ce qu'on y vend, envoyées une fois le lieu créé (ou l'avis ajouté).
 import React, { useEffect, useMemo, useState } from 'react';
 import { ActivityIndicator, KeyboardAvoidingView, Platform, ScrollView, StyleSheet, TouchableOpacity, View } from 'react-native';
+import { Image } from 'expo-image';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import { SafeAreaView } from 'react-native-safe-area-context';
@@ -13,10 +14,11 @@ import { Text, TextInput } from '@/components/sira-text';
 import { MapLocationPicker } from '@/components/map-location-picker';
 import { goBack } from '@/lib/navigation';
 import { notify } from '@/lib/notify';
+import { pickReportPhoto, releasePhoto, type ReportPhoto } from '@/lib/report-photos';
 import { currentToken } from '@/lib/session';
 import type { Coordinates } from '@/lib/sira-api';
 import {
-  LIBELLE_CATEGORIE, LIBELLE_SPECIALITE, categoriesLieux, distanceVolOiseau, signalerLieu, temoignerLieu,
+  LIBELLE_CATEGORIE, LIBELLE_SPECIALITE, MAX_PHOTOS_LIEU, ajouterPhotoLieu, categoriesLieux, distanceVolOiseau, signalerLieu, temoignerLieu,
   type CategorieLieu, type Doublon, type ReglesSignalement, type Temoignage,
 } from '@/lib/lieux';
 
@@ -53,8 +55,48 @@ export default function SignalerLieuScreen() {
   const [etiquettes, setEtiquettes] = useState<string[]>([]);
   const [prix, setPrix] = useState('');
   const [commentaire, setCommentaire] = useState('');
-  const [envoi, setEnvoi] = useState(false);
+  const [envoi, setEnvoi] = useState<false | 'lieu' | 'photos'>(false);
   const [doublons, setDoublons] = useState<Doublon[] | null>(null);
+  const [photos, setPhotos] = useState<ReportPhoto[]>([]);
+  const [preparation, setPreparation] = useState(false); // photo choisie, en train d'être allégée
+
+  const ajouterPhoto = async (source: 'camera' | 'gallery') => {
+    const resultat = await pickReportPhoto(source, () => setPreparation(true));
+    setPreparation(false);
+    if (resultat === 'refused') {
+      notify('Photo', source === 'camera'
+        ? 'SIRA n’a pas accès à l’appareil photo. Autorise-le dans les réglages du téléphone.'
+        : 'SIRA n’a pas accès à tes photos. Autorise-le dans les réglages du téléphone.');
+    } else if (resultat === 'failed') notify('Photo', 'Cette photo n’a pas pu être ouverte. Essaie une autre.');
+    else if (resultat !== 'cancelled') setPhotos((actuelles) => [...actuelles, resultat.photo].slice(0, MAX_PHOTOS_LIEU));
+  };
+  // Sur le web, le navigateur propose lui-même l'appareil photo ou la galerie ; un téléphone demande lequel.
+  const choisirPhoto = () => {
+    if (photos.length >= MAX_PHOTOS_LIEU) return;
+    if (Platform.OS === 'web') { void ajouterPhoto('gallery'); return; }
+    notify('Ajouter une photo', 'Le lieu ou ce qu’on y vend. Pas de visage sans l’accord de la personne.', [
+      { text: 'Appareil photo', onPress: () => void ajouterPhoto('camera') },
+      { text: 'Galerie', onPress: () => void ajouterPhoto('gallery') },
+      { text: 'Annuler' },
+    ]);
+  };
+  const retirerPhoto = (rang: number) => setPhotos((actuelles) => {
+    releasePhoto(actuelles[rang]);
+    return actuelles.filter((_, i) => i !== rang);
+  });
+  // Le lieu (ou l'avis) est déjà enregistré : une photo qui ne part pas est seulement signalée.
+  const envoyerPhotos = async (id: string) => {
+    if (!photos.length) return '';
+    setEnvoi('photos');
+    let ratees = 0;
+    for (const photo of photos) {
+      try { await ajouterPhotoLieu(id, photo.body); } catch { ratees += 1; }
+    }
+    if (!ratees) return '';
+    return ratees === photos.length
+      ? (photos.length > 1 ? ' Tes photos n’ont pas pu partir (connexion trop faible).' : ' Ta photo n’a pas pu partir (connexion trop faible).')
+      : ` ${ratees} photo${ratees > 1 ? 's n’ont' : ' n’a'} pas pu partir.`;
+  };
 
   useEffect(() => {
     let annule = false;
@@ -88,12 +130,13 @@ export default function SignalerLieuScreen() {
   const ouvrirFiche = (id: string) => router.replace({ pathname: '/lieu', params: { id } });
 
   const envoyer = async (forcer = false) => {
-    if (envoi || !pret) return;
-    setEnvoi(true);
+    if (envoi || !pret || preparation) return;
+    setEnvoi('lieu');
     try {
       if (completer) {
         await temoignerLieu(completer, temoignage());
-        notify('Merci', 'Ton avis compte pour les autres voyageurs.');
+        const manque = await envoyerPhotos(completer);
+        notify('Merci', `Ton avis compte pour les autres voyageurs.${manque}`);
         goBack(router);
         return;
       }
@@ -103,7 +146,8 @@ export default function SignalerLieuScreen() {
         repere: repere.trim() || null, ...temoignage(), ...(forcer ? { forcer: true } : {}),
       });
       if (!reponse.cree) { setDoublons(reponse.doublons); return; }
-      notify('Merci', 'Ton lieu est sur la carte, marqué « Signalé » tant que d’autres voyageurs ne l’ont pas confirmé.');
+      const manque = await envoyerPhotos(reponse.id);
+      notify('Merci', `Ton lieu est sur la carte, marqué « Signalé » tant que d’autres voyageurs ne l’ont pas confirmé.${manque}`);
       ouvrirFiche(reponse.id);
     } catch (error) {
       notify('Envoi impossible', error instanceof Error ? error.message : 'Réessaie dans un instant.');
@@ -115,10 +159,12 @@ export default function SignalerLieuScreen() {
   // « C'est bien celui-ci » : le témoignage va au lieu existant, aucune nouvelle épingle.
   const cestCeluiCi = async (doublon: Doublon) => {
     if (envoi) return;
-    setEnvoi(true);
+    setEnvoi('lieu');
     try {
       await temoignerLieu(doublon.id, temoignage());
-      notify('Merci', `Ton avis s’ajoute à « ${doublon.nom} ».`);
+      // Un lieu des sources extérieures ne reçoit pas de photo de voyageur : seulement ceux qu'ils ont signalés.
+      const manque = doublon.voyageurs ? await envoyerPhotos(doublon.id) : '';
+      notify('Merci', `Ton avis s’ajoute à « ${doublon.nom} ».${manque}`);
       ouvrirFiche(doublon.id);
     } catch (error) {
       notify('Envoi impossible', error instanceof Error ? error.message : 'Réessaie dans un instant.');
@@ -155,7 +201,7 @@ export default function SignalerLieuScreen() {
               <Text style={styles.titre}>C’est bien celui-ci ?</Text>
               <Text style={styles.aide}>Un lieu semblable est déjà sur la carte tout près. Si c’est le même, ton avis s’y ajoute.</Text>
               {doublons.map((doublon) => (
-                <TouchableOpacity key={doublon.id} style={styles.doublon} onPress={() => cestCeluiCi(doublon)} disabled={envoi} accessibilityRole="button">
+                <TouchableOpacity key={doublon.id} style={styles.doublon} onPress={() => cestCeluiCi(doublon)} disabled={!!envoi} accessibilityRole="button">
                   <View style={styles.flex}>
                     <Text style={styles.doublonNom}>{doublon.nom}</Text>
                     <Text style={styles.aide}>à {distanceVolOiseau(doublon.distanceM)}{doublon.voyageurs ? ' · signalé par des voyageurs' : ''}</Text>
@@ -163,7 +209,7 @@ export default function SignalerLieuScreen() {
                   <Text style={styles.lien}>Oui, c’est lui</Text>
                 </TouchableOpacity>
               ))}
-              <TouchableOpacity style={styles.boutonSecondaire} onPress={() => { setDoublons(null); void envoyer(true); }} disabled={envoi} accessibilityRole="button">
+              <TouchableOpacity style={styles.boutonSecondaire} onPress={() => { setDoublons(null); void envoyer(true); }} disabled={!!envoi} accessibilityRole="button">
                 <Text style={styles.boutonSecondaireTexte}>Non, c’est un autre lieu</Text>
               </TouchableOpacity>
             </View>
@@ -236,8 +282,33 @@ export default function SignalerLieuScreen() {
                 />
               </Champ>
 
+              <Champ titre="Photos (facultatif)">
+                <Text style={styles.aide}>Le lieu ou ce qu’on y vend : les autres le reconnaîtront. Pas de visage sans l’accord de la personne.</Text>
+                <View style={styles.photos}>
+                  {photos.map((photo, rang) => (
+                    <View key={photo.preview} style={styles.photo}>
+                      <Image source={{ uri: photo.preview }} style={styles.photoImage} contentFit="cover" />
+                      {!envoi && (
+                        <TouchableOpacity style={styles.photoRetirer} onPress={() => retirerPhoto(rang)} hitSlop={8} accessibilityRole="button" accessibilityLabel={`Retirer la photo ${rang + 1}`}>
+                          <Ionicons name="close" size={14} color="#FFFFFF" />
+                        </TouchableOpacity>
+                      )}
+                    </View>
+                  ))}
+                  {preparation && (
+                    <View style={[styles.photo, styles.photoAjouter]} accessibilityLabel="Photo en préparation"><ActivityIndicator color="#F26522" /></View>
+                  )}
+                  {photos.length < MAX_PHOTOS_LIEU && !envoi && !preparation && (
+                    <TouchableOpacity style={[styles.photo, styles.photoAjouter]} onPress={choisirPhoto} accessibilityRole="button" accessibilityLabel="Ajouter une photo">
+                      <Ionicons name="camera-outline" size={24} color="#C2410C" />
+                      <Text style={styles.photoAjouterTexte}>{photos.length ? `${photos.length}/${MAX_PHOTOS_LIEU}` : 'Ajouter'}</Text>
+                    </TouchableOpacity>
+                  )}
+                </View>
+              </Champ>
+
               <Text style={styles.regle}>
-                Pas de nom ni de numéro de personne, pas de lien. Ton avis s’affiche sans ton nom, comme « un voyageur SIRA ».
+                Pas de nom ni de numéro de personne, pas de lien. Ton avis s’affiche sans ton nom, comme « un voyageur SIRA ». Les photos perdent leur position GPS.
               </Text>
             </>
           )}
@@ -245,8 +316,10 @@ export default function SignalerLieuScreen() {
 
         {!doublons && (
           <View style={styles.actions}>
-            <TouchableOpacity style={[styles.boutonPrincipal, (!pret || envoi) && styles.desactive]} onPress={() => envoyer()} disabled={!pret || envoi} accessibilityRole="button">
-              {envoi ? <ActivityIndicator color="#FFFFFF" /> : <Text style={styles.boutonPrincipalTexte}>{completer ? 'Envoyer mon avis' : 'Signaler ce lieu'}</Text>}
+            <TouchableOpacity style={[styles.boutonPrincipal, (!pret || !!envoi || preparation) && styles.desactive]} onPress={() => envoyer()} disabled={!pret || !!envoi || preparation} accessibilityRole="button">
+              {envoi === 'photos'
+                ? <Text style={styles.boutonPrincipalTexte}>{photos.length > 1 ? 'Envoi des photos…' : 'Envoi de la photo…'}</Text>
+                : envoi ? <ActivityIndicator color="#FFFFFF" /> : <Text style={styles.boutonPrincipalTexte}>{completer ? 'Envoyer mon avis' : 'Signaler ce lieu'}</Text>}
             </TouchableOpacity>
           </View>
         )}
@@ -314,4 +387,10 @@ const styles = StyleSheet.create({
   boutonPrincipal: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', height: 50, borderRadius: 25, backgroundColor: '#F26522' },
   boutonPrincipalTexte: { color: '#FFFFFF', fontSize: 16, fontWeight: '800' },
   desactive: { opacity: 0.5 },
+  photos: { flexDirection: 'row', flexWrap: 'wrap', gap: 10 },
+  photo: { width: 92, height: 92, borderRadius: 14, overflow: 'hidden' },
+  photoImage: { width: '100%', height: '100%' },
+  photoRetirer: { position: 'absolute', top: 6, right: 6, width: 22, height: 22, borderRadius: 11, backgroundColor: 'rgba(0,0,0,0.65)', justifyContent: 'center', alignItems: 'center' },
+  photoAjouter: { borderWidth: 1.5, borderStyle: 'dashed', borderColor: '#F26522', backgroundColor: '#FFF7ED', justifyContent: 'center', alignItems: 'center', gap: 2 },
+  photoAjouterTexte: { fontSize: 12, fontWeight: '700', color: '#C2410C' },
 });

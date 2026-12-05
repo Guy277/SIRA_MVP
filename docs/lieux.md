@@ -109,7 +109,13 @@ qu'un tel lieu existe : la fiche montre les preuves et chacun juge.
   mosquées, églises ; **jamais pharmacie ni santé**, un faux « médicament par terre » mettrait des gens en
   danger), nom, repère, moments où il est ouvert, étiquettes (« Bien fait », « Copieux », « Pas cher »,
   « Propre », « Accueillant », « Rapide »), prix vu (Saveurs et marchés), commentaire de 200 caractères.
-  Pas de lien ni d'adresse web. Pas de photo dans cette première version.
+  Pas de lien ni d'adresse web.
+- **Photos** : 3 au plus par lieu, du lieu ou de ce qu'on y vend (« pas de visage sans l'accord de la personne »),
+  par quelqu'un qui en a parlé (signalé ou « Moi aussi je l'ai vu ») ; JPEG seulement, position GPS retirée
+  (`reports/report-photos.ts`). Rangées dans `lieux-photos/` à côté du fichier des lieux, servies seulement tant
+  que le lieu est visible, effacées quand il s'efface (30 jours sans preuve) et tout de suite si le commerçant
+  demande à être retiré ; un lieu masqué après signalement les garde pour l'équipe sans les montrer.
+  `POST /lieux/:id/photos` (corps `image/jpeg`, 10 par jour et par compte), `GET /lieux/:id/photos/:rang`.
 - **Un seul lieu pour plusieurs signalements** : même catégorie à moins de 50 m, l'appli demande « C'est bien
   celui-ci ? » ; oui, le témoignage s'ajoute au lieu existant (sur un lieu des sources extérieures, il compte
   comme « encore là ») ; non, un autre lieu est créé.

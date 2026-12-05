@@ -1,7 +1,8 @@
-import { BadRequestException, Logger, NotFoundException } from "@nestjs/common";
+import { BadRequestException, ForbiddenException, Logger, NotFoundException } from "@nestjs/common";
 import { randomUUID } from "node:crypto";
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
-import { dirname, resolve } from "node:path";
+import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
+import { cleanJpeg } from "../reports/report-photos";
 import type { Categorie, Lieu } from "./lieux.repository";
 import { distanceM, normaliserNom } from "./texte";
 
@@ -43,6 +44,8 @@ export const PLUS_LA_MIN = 2; // « plus là » : au moins 2 personnes cette sem
 export const PLUS_LA_ECART = 2; // … et 2 de plus que les « encore là » de la semaine
 export const MASQUE_CONTENU = 3; // 3 personnes signalent le contenu : masqué en attendant l'équipe
 export const RAYON_ARRIVEE_M = 150; // « trouvé avec SIRA » : le voyageur doit être à moins de 150 m
+// Photos du lieu ou de ce qu'on y vend (« Les bons coins ») : 3 au plus par lieu, sans leur position GPS.
+export const MAX_PHOTOS_LIEU = 3;
 const MAX_LIEUX = 5_000;
 const MAX_COMMENTAIRES_AFFICHES = 10;
 
@@ -75,6 +78,8 @@ type Stocke = {
   votes: Record<string, Vote>; // « Encore là ? » par voyageur, la dernière réponse
   contenu: Record<string, { raison: RaisonContenu; le: string }>; // « Signaler ce contenu » par voyageur
   retireParCommercant: boolean;
+  // Photos, dans l'ordre d'envoi : qui l'a envoyée et quand (le fichier : lieux-photos/<id>-<rang>.jpg).
+  photos?: { par: string; le: string }[];
 };
 
 export type EntreeSignalement = {
@@ -97,6 +102,7 @@ export type PreuvesVoyageurs = {
   moments: { id: MomentVu; libelle: string; nb: number }[];
   prix: { medianeF: number; nb: number; majLe: string } | null;
   commentaires: { texte: string; le: string }[];
+  photos: number; // GET /lieux/:id/photos/:rang, rang de 0 à photos - 1
 };
 
 export function lieuxVoyageursFile(env: Record<string, string | undefined> = process.env): string | null {
@@ -156,6 +162,8 @@ function temoignage(entree: EntreeSignalement, categorie: CategorieVoyageurs, ma
 export class LieuxVoyageurs {
   private readonly logger = new Logger("Lieux des voyageurs");
   private readonly lieux = new Map<string, Stocke>();
+  // Sans fichier (tests, SIRA_LIEUX_VOYAGEURS_FILE=memoire), les photos restent en mémoire elles aussi.
+  private readonly photosEnMemoire = new Map<string, Buffer[]>();
 
   constructor(private readonly fichier: string | null = null, private readonly specialites: readonly string[] = []) {
     if (fichier) this.charger(fichier);
@@ -221,7 +229,23 @@ export class LieuxVoyageurs {
       // Sans nom ni numéro : « un voyageur SIRA », du plus récent au plus ancien.
       commentaires: temoignages.filter((t) => t.commentaire).sort((a, b) => b.le.localeCompare(a.le))
         .slice(0, MAX_COMMENTAIRES_AFFICHES).map((t) => ({ texte: t.commentaire!, le: t.le })),
+      photos: stocke.photos?.length ?? 0,
     };
+  }
+
+  // Une photo d'un lieu visible ; introuvable dès qu'il est masqué, effacé ou plus là.
+  photo(id: string, rang: number, maintenant = new Date()): Buffer {
+    const stocke = this.lieux.get(id);
+    if (!stocke || !VISIBLES.includes(this.statut(stocke, maintenant)) || !Number.isInteger(rang) || rang < 0 || rang >= (stocke.photos?.length ?? 0)) {
+      throw new NotFoundException("Photo introuvable.");
+    }
+    const dossier = this.dossierPhotos();
+    if (!dossier) return this.photosEnMemoire.get(id)![rang];
+    try {
+      return readFileSync(join(dossier, `${id}-${rang}.jpg`));
+    } catch {
+      throw new NotFoundException("Photo introuvable.");
+    }
   }
 
   // ---------- écriture (voyageur connecté, jamais un identifiant choisi par l'appelant) ----------
@@ -260,7 +284,7 @@ export class LieuxVoyageurs {
     };
     this.lieux.set(stocke.id, stocke);
     this.oublierLesPlusAnciens();
-    this.enregistrer();
+    this.enregistrer(maintenant);
     return { cree: true as const, id: stocke.id, preuves: this.preuves(stocke.id, maintenant)! };
   }
 
@@ -268,7 +292,35 @@ export class LieuxVoyageurs {
   completer(id: string, entree: EntreeSignalement, voyageurId: string, maintenant = new Date()) {
     const stocke = this.visible(id, maintenant);
     stocke.temoignages[voyageurId] = temoignage(entree, stocke.categorie, maintenant);
-    this.enregistrer();
+    this.enregistrer(maintenant);
+    return this.preuves(id, maintenant)!;
+  }
+
+  // Photo du lieu ou de ce qu'on y vend, par quelqu'un qui l'a signalé ou a dit « Moi aussi je l'ai vu » : une photo
+  // compte comme un témoignage, il faut donc en avoir donné un. Le serveur retire la position GPS (cleanJpeg).
+  ajouterPhoto(id: string, voyageurId: string, image: unknown, maintenant = new Date()) {
+    const stocke = this.visible(id, maintenant);
+    if (!stocke.temoignages[voyageurId]) {
+      throw new ForbiddenException("Dis d'abord ce que tu as vu (« Moi aussi je l'ai vu »), puis ajoute ta photo.");
+    }
+    const photos = stocke.photos ?? [];
+    if (photos.length >= MAX_PHOTOS_LIEU) throw new BadRequestException(`${MAX_PHOTOS_LIEU} photos au plus par lieu.`);
+    const jpeg = cleanJpeg(image);
+    const rang = photos.length;
+    const dossier = this.dossierPhotos();
+    if (dossier) {
+      try {
+        mkdirSync(dossier, { recursive: true });
+        writeFileSync(join(dossier, `${id}-${rang}.jpg`), jpeg);
+      } catch (error) {
+        this.logger.error(`Photo non enregistrée dans ${dossier} : ${(error as Error).message}`);
+        throw new BadRequestException("Photo non enregistrée. Réessaie dans un instant.");
+      }
+    } else {
+      this.photosEnMemoire.set(id, [...(this.photosEnMemoire.get(id) ?? []), jpeg]);
+    }
+    stocke.photos = [...photos, { par: voyageurId, le: maintenant.toISOString() }];
+    this.enregistrer(maintenant);
     return this.preuves(id, maintenant)!;
   }
 
@@ -279,7 +331,7 @@ export class LieuxVoyageurs {
     // Même règle que lieux-confirmations.ts : « trouvé avec SIRA » reste acquis tant qu'elle ne répond pas « plus là ».
     const trouve = encoreLa ? (trouveAvecSira ? maintenant.toISOString() : stocke.votes[voyageurId]?.trouveAvecSira) : undefined;
     stocke.votes[voyageurId] = { jour: jourDe(maintenant), encoreLa, ...(trouve ? { trouveAvecSira: trouve } : {}) };
-    this.enregistrer();
+    this.enregistrer(maintenant);
     return this.preuves(id, maintenant)!;
   }
 
@@ -292,9 +344,10 @@ export class LieuxVoyageurs {
     stocke.contenu[voyageurId] = { raison: raison as RaisonContenu, le: maintenant.toISOString() };
     if (raison === "commercant") {
       stocke.retireParCommercant = true;
+      this.effacerPhotos(stocke); // ses photos partent tout de suite, pas seulement de l'écran
       this.logger.warn(`Lieu ${id} (« ${stocke.nom} ») retiré à la demande du commerçant.`);
     }
-    this.enregistrer();
+    this.enregistrer(maintenant);
     const statut = this.statut(stocke, maintenant);
     return { statut, masque: !VISIBLES.includes(statut) };
   }
@@ -353,12 +406,37 @@ export class LieuxVoyageurs {
     };
   }
 
+  // ---------- photos ----------
+
+  private dossierPhotos() {
+    return this.fichier ? join(dirname(this.fichier), "lieux-photos") : null;
+  }
+
+  private effacerPhotos(stocke: Stocke) {
+    const nb = stocke.photos?.length ?? 0;
+    this.photosEnMemoire.delete(stocke.id);
+    const dossier = this.dossierPhotos();
+    if (dossier) for (let rang = 0; rang < nb; rang += 1) rmSync(join(dossier, `${stocke.id}-${rang}.jpg`), { force: true });
+    if (nb) stocke.photos = [];
+  }
+
+  // Un lieu effacé faute de preuve (30 jours) ou retiré à la demande du commerçant ne garde pas ses photos.
+  // Masqué après signalement : elles restent pour l'équipe, mais ne s'affichent plus.
+  private nettoyerPhotos(maintenant = new Date()) {
+    for (const stocke of this.lieux.values()) {
+      if (stocke.photos?.length && (stocke.retireParCommercant || this.statut(stocke, maintenant) === "efface")) this.effacerPhotos(stocke);
+    }
+  }
+
   // ---------- fichier ----------
 
   private oublierLesPlusAnciens() {
     if (this.lieux.size <= MAX_LIEUX) return;
     const tries = [...this.lieux.values()].sort((a, b) => (this.dernierePreuve(a) ?? "").localeCompare(this.dernierePreuve(b) ?? ""));
-    for (const stocke of tries.slice(0, this.lieux.size - MAX_LIEUX)) this.lieux.delete(stocke.id);
+    for (const stocke of tries.slice(0, this.lieux.size - MAX_LIEUX)) {
+      this.effacerPhotos(stocke);
+      this.lieux.delete(stocke.id);
+    }
   }
 
   private charger(fichier: string) {
@@ -367,9 +445,11 @@ export class LieuxVoyageurs {
       for (const stocke of contenu.lieux ?? []) {
         if (stocke && typeof stocke.id === "string" && Number.isFinite(stocke.lat) && Number.isFinite(stocke.lon)
           && CATEGORIES_VOYAGEURS.includes(stocke.categorie)) {
-          this.lieux.set(stocke.id, { ...stocke, temoignages: stocke.temoignages ?? {}, votes: stocke.votes ?? {}, contenu: stocke.contenu ?? {} });
+          const photos = Array.isArray(stocke.photos) ? stocke.photos.slice(0, MAX_PHOTOS_LIEU) : [];
+          this.lieux.set(stocke.id, { ...stocke, temoignages: stocke.temoignages ?? {}, votes: stocke.votes ?? {}, contenu: stocke.contenu ?? {}, photos });
         }
       }
+      this.nettoyerPhotos();
       this.logger.log(`${this.lieux.size} lieu(x) signalé(s) par les voyageurs repris de ${fichier}.`);
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
@@ -378,8 +458,9 @@ export class LieuxVoyageurs {
     }
   }
 
-  private enregistrer() {
+  private enregistrer(maintenant = new Date()) {
     if (!this.fichier) return;
+    this.nettoyerPhotos(maintenant);
     const temporaire = `${this.fichier}.${process.pid}.tmp`;
     try {
       mkdirSync(dirname(this.fichier), { recursive: true });
