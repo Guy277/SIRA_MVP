@@ -107,7 +107,7 @@ export const alightSoonSpeech = (leg: ApiLeg) => (leg.mode === 'taxi'
 // where: « à Cocody », or for the traveller's own places « à la maison », « chez Maman ».
 export const arrivalSpeech = (where: string) => `Te voilà ${where}. Merci d'avoir voyagé avec SIRA !`;
 export const fareQuestion = (leg: ApiLeg) =>
-  `Combien as-tu payé ${spokenLine(leg).replace(/^un taxi$/, 'le taxi')} ? Ta réponse aide les autres voyageurs.`;
+  `En tout, combien as-tu payé ${spokenLine(leg).replace(/^un taxi$/, 'le taxi')} ? Ta réponse aide les autres voyageurs.`;
 
 // ── GPS: follow the traveller and move to the next step by itself ────────────
 

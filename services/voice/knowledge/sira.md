@@ -51,12 +51,12 @@ Un signalement devient fiable quand d'autres voyageurs le confirment, et il disp
 ? D'où viennent les prix ?
 ? Les prix sont exacts ?
 ? Pourquoi le prix n'est pas le bon ?
-Les prix sont des estimations, calculées à partir des données de 2021 et des prix payés par les voyageurs. Quand tu dis à SIRA combien tu as payé, tu aides à corriger les prix pour tout le monde.
+Les prix sont des estimations, calculées selon le moyen de transport et la distance. Quand tu dis à SIRA combien tu as payé, tu l'aides à apprendre les vrais prix.
 
 ## sira.prix-payes
 ? Pourquoi tu me demandes combien j'ai payé ?
 ? À quoi sert le prix que je donne ?
-Le prix que tu donnes à l'arrivée aide les autres voyageurs. Un prix est validé quand plusieurs voyageurs donnent le même montant.
+Le prix que tu donnes à l'arrivée aide les autres voyageurs. Un prix est confirmé quand plusieurs voyageurs donnent à peu près le même montant.
 
 ## sira.favoris
 ? Comment ajouter un favori ?
@@ -94,7 +94,7 @@ Non : ta voix sert seulement à comprendre ta demande, puis elle est effacée to
 ? Tu vends mes données ?
 ? Vous gardez quoi sur moi ?
 ? Qu'est-ce que SIRA sait sur moi ?
-SIRA garde seulement ce qu'il faut pour ton compte : ton numéro de téléphone, ton nom si tu le donnes, et les prix que tu partages. Tu vois tout dans ton profil, rubrique « Confidentialité », et ta voix n'est jamais gardée.
+SIRA garde seulement ce qu'il faut pour ton compte : ton numéro de téléphone, ton nom si tu le donnes, tes notes de trajet, et les prix que tu partages avec la ligne, les deux arrêts et l'heure. Tu vois tout dans ton profil, rubrique « Confidentialité », et ta voix n'est jamais gardée.
 
 ## sira.supprimer-compte
 ? Comment supprimer mon compte ?

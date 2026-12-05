@@ -7,6 +7,7 @@ It sits behind the NestJS API, which forwards /auth, /users, /fares and /trips.
 
 from __future__ import annotations
 
+from datetime import datetime, timedelta, timezone
 from statistics import median
 from typing import Literal
 
@@ -21,6 +22,8 @@ Role = Literal["STUDENT", "WORKER", "TRADER", "DRIVER", "TOURIST"]
 Mode = Literal["walk", "wait", "transfer", "sotra", "gbaka", "woro", "taxi", "boat"]
 FARE_TOLERANCE_FCFA = 50
 FARE_VALIDATION_COUNT = 3
+# The same traveller giving another price for the same line within this time corrects the first one.
+FARE_CORRECTION = timedelta(minutes=5)
 
 app = FastAPI(title="SIRA Community", version="1.0.0", description="Comptes par téléphone et tarifs communautaires.")
 init_db()
@@ -42,10 +45,28 @@ class ProfileUpdate(BaseModel):
     role: Role | None = None
 
 
+class StopIn(BaseModel):
+    """A stop of the line (never the traveller's own position), in the area SIRA covers."""
+
+    name: str | None = Field(default=None, max_length=120)
+    lat: float = Field(ge=4.9, le=5.9)
+    lon: float = Field(ge=-4.7, le=-3.4)
+
+
 class FareReportIn(BaseModel):
     line_id: str = Field(min_length=1, max_length=64)
     mode: Literal["sotra", "gbaka", "woro", "taxi", "boat"]
     amount: float = Field(gt=0, le=20_000)
+    # Optional: what explains the price (FareReport). An app not yet up to date sends the price alone.
+    board: StopIn | None = None
+    alight: StopIn | None = None
+    distance_km: float | None = Field(default=None, ge=0, le=100)
+    estimated_fcfa: float | None = Field(default=None, ge=0, le=20_000)
+    incidents: int | None = Field(default=None, ge=0, le=50)
+
+
+class FarePaymentsIn(BaseModel):
+    payments: Literal[1, 2]
 
 
 class TripRatingIn(BaseModel):
@@ -104,8 +125,18 @@ def delete_me(user: User = Depends(current_user), db: Session = Depends(get_db))
     return Response(status_code=204)
 
 
+def line_fares(db: Session, line_id: str) -> list[FareReport]:
+    return db.query(FareReport).filter(FareReport.line_id == line_id).order_by(FareReport.created_at).all()
+
+
 def fare_summary(line_id: str, reports: list[FareReport]) -> dict:
-    """Median paid price; validated once enough reports agree with it."""
+    """Usual price: the median of what travellers last paid; validated once enough agree with it.
+    Each traveller counts once. A line cut in two and paid twice is kept to learn from, but is not its usual price."""
+    latest: dict[str, FareReport] = {}
+    for report in reports:  # oldest first (line_fares)
+        if report.payments != 2:
+            latest[report.user_id] = report
+    reports = list(latest.values())
     if not reports:
         return {"line_id": line_id, "reports": 0, "median_fcfa": None, "validated": False}
     amounts = [report.amount for report in reports]
@@ -122,18 +153,36 @@ def fare_summary(line_id: str, reports: list[FareReport]) -> dict:
 
 @app.post("/fares/reports", status_code=201)
 def report_fare(payload: FareReportIn, user: User = Depends(current_user), db: Session = Depends(get_db)):
-    # One current report per traveller and line: a new price replaces the old one.
-    db.query(FareReport).filter(FareReport.user_id == user.id, FareReport.line_id == payload.line_id).delete()
-    db.add(FareReport(user_id=user.id, line_id=payload.line_id, mode=payload.mode, amount=payload.amount))
+    # Every price is kept: the same line at noon and at rush hour are two facts. Only a correction replaces the last one.
+    db.query(FareReport).filter(FareReport.user_id == user.id, FareReport.line_id == payload.line_id,
+                                FareReport.created_at >= datetime.now(timezone.utc) - FARE_CORRECTION).delete()
+    report = FareReport(user_id=user.id, line_id=payload.line_id, mode=payload.mode, amount=payload.amount,
+                        distance_km=payload.distance_km, estimated_fcfa=payload.estimated_fcfa, incidents=payload.incidents)
+    if payload.board:
+        report.board_name, report.board_lat, report.board_lon = payload.board.name, payload.board.lat, payload.board.lon
+    if payload.alight:
+        report.alight_name, report.alight_lat, report.alight_lon = payload.alight.name, payload.alight.lat, payload.alight.lon
+    db.add(report)
     db.commit()
-    return fare_summary(payload.line_id, db.query(FareReport).filter(FareReport.line_id == payload.line_id).all())
+    return {**fare_summary(payload.line_id, line_fares(db, payload.line_id)), "report_id": report.id}
+
+
+@app.patch("/fares/reports/{report_id}")
+def complete_fare(report_id: str, payload: FarePaymentsIn, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    """« Tu as payé en une ou deux fois ? », asked once the price is sent. Its author only."""
+    report = db.query(FareReport).filter(FareReport.id == report_id, FareReport.user_id == user.id).first()
+    if report is None:
+        raise HTTPException(status_code=404, detail="Prix introuvable.")
+    report.payments = payload.payments
+    db.commit()
+    return fare_summary(report.line_id, line_fares(db, report.line_id))
 
 
 @app.get("/fares")
 def fares(line_id: list[str] = Query(default=[], max_length=20), db: Session = Depends(get_db)):
     if not line_id:
         raise HTTPException(status_code=400, detail="Indique au moins une ligne (line_id).")
-    return [fare_summary(line, db.query(FareReport).filter(FareReport.line_id == line).all()) for line in line_id]
+    return [fare_summary(line, line_fares(db, line)) for line in line_id]
 
 
 @app.post("/trips/ratings", status_code=201)

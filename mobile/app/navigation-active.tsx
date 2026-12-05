@@ -19,7 +19,7 @@ import { OsmMapView } from '@/components/osm-map-view';
 import { TripRatingModal } from '@/components/trip-rating-modal';
 import { notify } from '@/lib/notify';
 import { journeyStore, useJourneyStore } from '@/lib/journey-store';
-import { fetchJourneys, journeyImpact, reportFare, voteReport, type ApiJourney, type LegMode, type ReportImpact } from '@/lib/sira-api';
+import { completeFare, fetchJourneys, journeyImpact, reportFare, voteReport, type ApiJourney, type LegMode, type ReportImpact } from '@/lib/sira-api';
 import { formatClock, formatDistance, formatDuration, formatPrice, isVehicle, journeyPath, journeyTitle, legPath, stepDescription, stepScreenLine, stepTitle, timeline } from '@/lib/journey-format';
 import { useMapSettings } from '@/lib/map-settings';
 import { upsertReport, useLiveReports } from '@/lib/reports';
@@ -28,6 +28,7 @@ import { usageAllowed } from '@/lib/usage';
 import { goBack, goHome } from '@/lib/navigation';
 import { currentToken } from '@/lib/session';
 import { arrivalPhrase, placeForTitle } from '@/lib/saved-places';
+import { fareContext, fareStretch, mayBeSplit } from '@/lib/fare-context-core';
 import { alightSoonSpeech, arrivalSpeech, fareQuestion, gpsEvent, gpsHint, minutes, spokenJourney, startSpeech, stepSpeech } from '@/lib/guidance';
 import { cycleVoiceMode, say, stopSpeaking, useLastSpoken, useSpeaking, useVoiceMode, VOICE_MODE_ICONS, VOICE_MODE_LABELS } from '@/lib/voice';
 import { useSpokenQuestion } from '@/lib/use-spoken-question';
@@ -69,7 +70,8 @@ export default function NavigationActiveScreen() {
   const question = useSpokenQuestion();
   const [gpsOn, setGpsOn] = useState(false);
   const [arrived, setArrived] = useState(false);
-  const [fare, setFare] = useState<{ state: 'ask' | 'sent'; typed: string }>({ state: 'ask', typed: '' });
+  // reportId: the price sent, while SIRA still asks whether it was paid in one go (gbaka, wôrô-wôrô).
+  const [fare, setFare] = useState<{ state: 'ask' | 'sent'; typed: string; reportId?: string }>({ state: 'ask', typed: '' });
   // « Tu l'as trouvé ? » : arrivé au lieu choisi depuis sa fiche (« Y aller »).
   const [found, setFound] = useState<'ask' | 'sending' | 'yes' | 'no'>('ask');
   const [showExitConfirm, setShowExitConfirm] = useState(false);
@@ -210,12 +212,18 @@ export default function NavigationActiveScreen() {
     if (!fareLeg?.line_id) return;
     question.cancel();
     try {
-      await reportFare(fareLeg.line_id, fareLeg.mode, amount);
-      setFare({ state: 'sent', typed: '' });
+      const sent = await reportFare(fareLeg.line_id, fareLeg.mode, amount, fareContext(fareLeg, currentImpact ? currentImpact.affected.length : null));
+      setFare({ state: 'sent', typed: '', reportId: mayBeSplit(fareLeg.mode) ? sent.report_id : undefined });
       void say(`Merci ! ${amount} francs, c'est noté pour les prochains voyageurs.`, 'answer');
     } catch (error) {
       notify('Envoi impossible', error instanceof Error ? error.message : 'Réessaie dans un instant.');
     }
+  };
+
+  // The price is already kept: this answer only completes it, and is not asked again if it does not go through.
+  const answerPayments = (payments: 1 | 2) => {
+    if (fare.reportId) completeFare(fare.reportId, payments).catch(() => {});
+    setFare({ state: 'sent', typed: '' });
   };
 
   // The place picked from its sheet, when this trip goes there: on arrival SIRA asks « Tu l'as trouvé ? ».
@@ -595,8 +603,9 @@ export default function NavigationActiveScreen() {
               <>
                 <Text style={styles.arrivalSub}>
                   {question.asking === 'fare' && question.listening ? 'Dis le prix payé… ' : ''}
-                  Combien as-tu payé pour {journeyTitle({ ...journey, legs: [fareLeg] })} ?
+                  En tout, combien as-tu payé pour {journeyTitle({ ...journey, legs: [fareLeg] })} ?
                 </Text>
+                {fareStretch(fareLeg) && <Text style={styles.fareStretch}>{fareStretch(fareLeg)}</Text>}
                 <View style={styles.alternativeButtons}>
                   <TextInput
                     style={styles.fareInput}
@@ -618,6 +627,19 @@ export default function NavigationActiveScreen() {
               </>
             )}
             {fare.state === 'sent' && <Text style={styles.arrivalSub}>Merci ! Ton prix aide les prochains voyageurs.</Text>}
+            {fare.state === 'sent' && fare.reportId && (
+              <>
+                <Text style={styles.arrivalSub}>Tu l’as payé en une fois, ou le véhicule s’est arrêté en route et tu as repayé ?</Text>
+                <View style={styles.alternativeButtons}>
+                  <TouchableOpacity style={[styles.confirmExitBtn, styles.arrivalButton]} onPress={() => answerPayments(1)} activeOpacity={0.85} accessibilityRole="button">
+                    <Text style={styles.confirmExitText}>En une fois</Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity style={[styles.confirmExitBtn, styles.arrivalButton]} onPress={() => answerPayments(2)} activeOpacity={0.85} accessibilityRole="button">
+                    <Text style={styles.confirmExitText}>J’ai repayé</Text>
+                  </TouchableOpacity>
+                </View>
+              </>
+            )}
             {targetPlace && currentToken() && (found === 'ask' || found === 'sending') && (
               <>
                 <Text style={styles.arrivalSub}>Tu as trouvé « {targetPlace.nom} » ?</Text>
@@ -809,6 +831,12 @@ const styles = StyleSheet.create({
     fontSize: 13,
     color: '#475569',
     marginTop: 8,
+  },
+  fareStretch: {
+    fontSize: 13,
+    fontWeight: '700',
+    color: '#000000',
+    marginTop: 2,
   },
   fareInput: {
     flex: 1,

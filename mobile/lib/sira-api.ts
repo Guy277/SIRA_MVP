@@ -3,6 +3,7 @@
 import Constants from 'expo-constants';
 import type { File } from 'expo-file-system';
 import { Platform } from 'react-native';
+import type { FareContext } from '@/lib/fare-context-core';
 import { currentToken, expireSession } from '@/lib/session';
 
 export type Coordinates = { latitude: number; longitude: number };
@@ -226,8 +227,11 @@ export const privacySummary = () => apiJson<PrivacySummary>('/users/me/privacy')
 export const deleteAccount = () => apiJson<void>('/users/me', { method: 'DELETE' });
 export const fareSummaries = (lineIds: string[]) =>
   apiJson<FareSummary[]>(`/fares?${lineIds.map((id) => `line_id=${encodeURIComponent(id)}`).join('&')}`);
-export const reportFare = (lineId: string, mode: LegMode, amount: number) =>
-  apiJson<FareSummary>('/fares/reports', { method: 'POST', body: JSON.stringify({ line_id: lineId, mode, amount }) });
+export const reportFare = (lineId: string, mode: LegMode, amount: number, context: FareContext = {}) =>
+  apiJson<FareSummary & { report_id?: string }>('/fares/reports', { method: 'POST', body: JSON.stringify({ line_id: lineId, mode, amount, ...context }) });
+// « En une fois » or « en deux fois » (a gbaka that stops halfway and asks again), once the price is sent.
+export const completeFare = (reportId: string, payments: 1 | 2) =>
+  apiJson<FareSummary>(`/fares/reports/${encodeURIComponent(reportId)}`, { method: 'PATCH', body: JSON.stringify({ payments }) });
 // Stars given on arrival, kept with the lines taken so the trips can be compared.
 export const rateTrip = (rating: number, legs: ApiLeg[]) =>
   apiJson<{ rating: number }>('/trips/ratings', { method: 'POST', body: JSON.stringify({

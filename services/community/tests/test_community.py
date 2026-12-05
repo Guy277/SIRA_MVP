@@ -104,6 +104,57 @@ class FareTests(unittest.TestCase):
             summary = client.post("/fares/reports", json={"line_id": "ligne-unique", "mode": "gbaka", "amount": amount}, headers={"Authorization": f"Bearer {token}"}).json()
         self.assertEqual((summary["reports"], summary["median_fcfa"]), (1, 350))
 
+    def test_every_price_is_kept_with_what_explains_it(self):
+        from datetime import datetime, timedelta, timezone
+        from services.community.app.models import FareReport, SessionLocal
+        auth = {"Authorization": f"Bearer {login('0708091777')}"}
+        stretch = {"board": {"name": "Siporex", "lat": 5.356, "lon": -4.074}, "alight": {"name": "Adjamé Liberté", "lat": 5.35, "lon": -4.025},
+                   "distance_km": 7.4, "estimated_fcfa": 400, "incidents": 1}
+        send = lambda amount, **more: client.post("/fares/reports", json={"line_id": "ligne-troncon", "mode": "gbaka", "amount": amount, **more}, headers=auth).json()
+        send(250)
+        first = send(300, **stretch)  # une correction dans les 5 minutes remplace
+        with SessionLocal() as db:
+            rows = db.query(FareReport).filter(FareReport.line_id == "ligne-troncon").all()
+            self.assertEqual([(r.amount, r.board_name, r.alight_lon, r.distance_km, r.estimated_fcfa, r.incidents, r.payments) for r in rows],
+                             [(300, "Siporex", -4.025, 7.4, 400, 1, None)])
+            rows[0].created_at = datetime.now(timezone.utc) - timedelta(hours=6)
+            db.commit()
+        second = send(500, **stretch)  # le soir : un autre fait, les deux restent, le voyageur compte une fois
+        self.assertEqual((second["reports"], second["median_fcfa"]), (1, 500))
+        with SessionLocal() as db:
+            self.assertEqual(db.query(FareReport).filter(FareReport.line_id == "ligne-troncon").count(), 2)
+        # Payé en deux fois : gardé, mais ce n'est pas le prix habituel de la ligne.
+        after = client.patch(f"/fares/reports/{second['report_id']}", json={"payments": 2}, headers=auth).json()
+        self.assertEqual((after["reports"], after["median_fcfa"]), (1, 300))
+        self.assertNotEqual(first["report_id"], second["report_id"])
+        self.assertEqual(client.get("/users/me/privacy", headers=auth).json()["fare_reports"], 2)
+
+    def test_only_its_author_completes_a_price(self):
+        mine, other = ({"Authorization": f"Bearer {login(number)}"} for number in ("0708091778", "0708091779"))
+        report = client.post("/fares/reports", json={"line_id": "ligne-auteur", "mode": "woro", "amount": 200}, headers=mine).json()["report_id"]
+        self.assertEqual(client.patch(f"/fares/reports/{report}", json={"payments": 2}, headers=other).status_code, 404)
+        self.assertEqual(client.patch(f"/fares/reports/{report}", json={"payments": 2}).status_code, 401)
+        self.assertEqual(client.patch(f"/fares/reports/{report}", json={"payments": 3}, headers=mine).status_code, 422)
+
+    def test_a_stop_outside_the_covered_area_is_refused(self):
+        auth = {"Authorization": f"Bearer {login('0708091780')}"}
+        body = {"line_id": "ligne-paris", "mode": "gbaka", "amount": 200, "board": {"name": "Paris", "lat": 48.8, "lon": 2.3}}
+        self.assertEqual(client.post("/fares/reports", json=body, headers=auth).status_code, 422)
+
+    def test_a_table_made_before_the_context_gets_its_columns_and_keeps_its_rows(self):
+        from sqlalchemy import create_engine, text
+        from services.community.app.models import Base, add_missing_columns
+        old = create_engine("sqlite://")
+        Base.metadata.create_all(old)
+        with old.begin() as db:
+            db.execute(text("DROP TABLE community_fare_reports"))
+            db.execute(text("CREATE TABLE community_fare_reports (id VARCHAR(36) PRIMARY KEY, user_id VARCHAR(36), line_id VARCHAR(64), mode VARCHAR(20), amount FLOAT, created_at DATETIME)"))
+            db.execute(text("INSERT INTO community_fare_reports (id, amount) VALUES ('a', 300)"))
+        self.assertEqual(len(add_missing_columns(old)), 10)
+        self.assertEqual(add_missing_columns(old), [])
+        with old.begin() as db:
+            self.assertEqual(db.execute(text("SELECT amount, board_name, payments FROM community_fare_reports")).one(), (300, None, None))
+
     def test_reporting_a_fare_needs_an_account(self):
         self.assertEqual(client.post("/fares/reports", json={"line_id": "x", "mode": "taxi", "amount": 1000}).status_code, 401)
 

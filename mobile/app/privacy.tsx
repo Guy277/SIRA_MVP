@@ -76,6 +76,7 @@ export default function PrivacyScreen() {
             </View>
           ))}
         </View>
+        <Text style={styles.note}>Avec chaque prix, SIRA garde la ligne, l&apos;arrêt de montée et l&apos;arrêt de descente prévus, l&apos;heure, le prix annoncé, les incidents signalés et si tu as payé en une ou deux fois, pour apprendre les vrais prix. Jamais ta position GPS.</Text>
         <Text style={styles.note}>C&apos;est tout ce que SIRA enregistre pour ton compte.</Text>
 
         <Text style={styles.section}>Ce que SIRA ne garde pas</Text>

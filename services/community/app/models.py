@@ -6,7 +6,7 @@ import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
-from sqlalchemy import Boolean, DateTime, Float, ForeignKey, Integer, String, create_engine
+from sqlalchemy import Boolean, DateTime, Float, ForeignKey, Integer, String, create_engine, inspect, text
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, sessionmaker
 
 from .config import settings
@@ -50,7 +50,12 @@ class OtpCode(Base):
 
 
 class FareReport(Base):
-    """Price a traveller actually paid on a line (cahier des charges : confirmer ou corriger le prix payé)."""
+    """Price a traveller actually paid on a line (cahier des charges : confirmer ou corriger le prix payé).
+
+    Every price is kept, with what explains it, to learn the usual price of a stretch and what makes it move
+    (docs/prix-terrain.md). The hour, the day and the holidays come from created_at. Never the traveller's position:
+    only the line's own stops.
+    """
 
     __tablename__ = "community_fare_reports"
 
@@ -59,8 +64,22 @@ class FareReport(Base):
     # Line ids of the SIRA transport graph (open data line ids) or "taxi".
     line_id: Mapped[str] = mapped_column(String(64), index=True)
     mode: Mapped[str] = mapped_column(String(20))
-    amount: Mapped[float] = mapped_column(Float)
+    amount: Mapped[float] = mapped_column(Float)  # en tout, même payé en deux fois
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+    # Le tronçon prévu par SIRA : où monter, où descendre.
+    board_name: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    board_lat: Mapped[float | None] = mapped_column(Float, nullable=True)
+    board_lon: Mapped[float | None] = mapped_column(Float, nullable=True)
+    alight_name: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    alight_lat: Mapped[float | None] = mapped_column(Float, nullable=True)
+    alight_lon: Mapped[float | None] = mapped_column(Float, nullable=True)
+    distance_km: Mapped[float | None] = mapped_column(Float, nullable=True)
+    # Ce que SIRA annonçait : l'écart avec le prix payé mesure son erreur.
+    estimated_fcfa: Mapped[float | None] = mapped_column(Float, nullable=True)
+    # Incidents confirmés sur le trajet à l'arrivée (embouteillage, inondation…).
+    incidents: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # 2 : la ligne a été coupée en route et payée deux fois. Vide : le voyageur n'a pas répondu.
+    payments: Mapped[int | None] = mapped_column(Integer, nullable=True)
 
 
 class TripRating(Base):
@@ -87,8 +106,27 @@ engine = create_engine(
 SessionLocal = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
 
 
+def add_missing_columns(bind) -> list[str]:
+    """create_all() crée les tables, pas les colonnes ajoutées ensuite à une table déjà là. Seulement des colonnes
+    facultatives : rien n'est jamais modifié ni supprimé."""
+    added = []
+    inspector = inspect(bind)
+    for table in Base.metadata.sorted_tables:
+        known = {column["name"] for column in inspector.get_columns(table.name)}
+        for column in table.columns:
+            if column.name in known:
+                continue
+            if not column.nullable:
+                raise RuntimeError(f"Colonne obligatoire à ajouter à la main : {table.name}.{column.name}")
+            with bind.begin() as connection:
+                connection.execute(text(f"ALTER TABLE {table.name} ADD COLUMN {column.name} {column.type.compile(bind.dialect)}"))
+            added.append(f"{table.name}.{column.name}")
+    return added
+
+
 def init_db() -> None:
     Base.metadata.create_all(engine)
+    add_missing_columns(engine)
 
 
 def get_db():
