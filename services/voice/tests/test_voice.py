@@ -826,6 +826,21 @@ class ConversationTest(unittest.TestCase):
         self.assertNotIn("À cette heure", describe_journeys(bus, request, "ask_cheapest", night))  # un bus roule encore
         self.assertIn(NIGHT_ONLY_TAXI, describe_journeys(taxi, dict(request, departureAt="2026-11-30T23:30:00Z"), "ask_cheapest", day))  # l'heure de départ choisie compte, pas l'heure de la question
 
+    def test_les_autres_options_suivent_les_blocs_de_l_ecran(self):
+        # Vu le 2026-12-05 : « 3 façons » dites alors que l'écran montrait Coulé et Suspendu (Debout vide).
+        from services.voice.app.dialog import describe_journeys
+        journeys = [{"id": i, "price": p, "duration": d, "legs": [{"mode": "walk"}, {"mode": m}]}
+                    for i, p, d, m in [("bus", 400, 104, "sotra"), ("gbaka", 500, 98, "gbaka"), ("taxi", 3300, 38, "taxi")]]
+        request = {"destination": {"name": "Orange Village"}, "preference": "cheap"}
+        deux = {"journeys": journeys, "cheapest_id": "bus", "categories": {"coule": ["bus", "gbaka"], "debout": [], "suspendu": ["taxi"]}}
+        self.assertIn("Il y a 1 autre option sur l'écran.", describe_journeys(deux, request, "ask_cheapest"))
+        trois = dict(deux, categories={"coule": ["bus"], "debout": ["gbaka"], "suspendu": ["taxi"]})
+        self.assertIn("Il y a 2 autres options sur l'écran.", describe_journeys(trois, request, "ask_cheapest"))
+        seul = dict(deux, categories={"coule": ["bus"], "debout": [], "suspendu": ["bus"]})
+        self.assertNotIn("autre", describe_journeys(seul, request, "ask_cheapest"))
+        sans_blocs = {"journeys": journeys, "cheapest_id": "bus"}  # ancien serveur : tous les trajets reçus
+        self.assertIn("Il y a 2 autres options sur l'écran.", describe_journeys(sans_blocs, request, "ask_cheapest"))
+
     def test_reponse_a_d_ou_tu_pars(self):
         planner = Planner()
         d = self.dialog(FakeNLU(), planner)

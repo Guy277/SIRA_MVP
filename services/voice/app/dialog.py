@@ -802,9 +802,25 @@ def describe_journeys(result: dict, request: dict, intent: str, now: datetime | 
     ride = _first_ride(chosen)
     if ride:
         parts.append(ride)
-    if len(journeys) > 1:
-        parts.append(f"Il y a {len(journeys) - 1} autre{'s' if len(journeys) > 2 else ''} option{'s' if len(journeys) > 2 else ''} sur l'écran.")
+    others = _other_ways_shown(result, journeys, chosen)
+    if others:
+        parts.append(f"Il y a {others} autre{'s' if others > 1 else ''} option{'s' if others > 1 else ''} sur l'écran.")
     return " ".join(parts)
+
+
+def _other_ways_shown(result: dict, journeys: list[dict], chosen: dict) -> int:
+    """Les autres façons que l'écran montre : les blocs Coulé, Debout et Suspendu, chaque trajet une fois (même règle
+    que l'appli, app/(tabs)/explore.tsx). Vu le 2026-12-05 : « 3 façons » dites quand l'écran n'en montrait que 2."""
+    categories = result.get("categories")
+    if not isinstance(categories, dict):  # serveur sans blocs : tous les trajets reçus
+        return max(0, len(journeys) - 1)
+    ids = {j.get("id") for j in journeys}
+    shown: list = []
+    for name in ("coule", "debout", "suspendu"):
+        first = next((i for i in categories.get(name) or [] if i in ids), None)
+        if first is not None and first not in shown:
+            shown.append(first)
+    return len([i for i in shown if i != chosen.get("id")])
 
 
 def _same_point(a: dict, b: dict) -> bool:

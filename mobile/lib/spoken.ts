@@ -7,6 +7,7 @@ import type { JourneySearch } from '@/lib/journey-store';
 import { isVehicle, walkStepText } from '@/lib/journey-format';
 import { minutes, spokenJourney, spokenLine } from '@/lib/guidance';
 import { isNight } from '@/lib/greeting';
+import { andList, shownWays } from '@/lib/shown-ways-core';
 
 const francs = (price: number | null | undefined) => (price == null ? 'prix à confirmer' : `${price} francs`);
 
@@ -15,7 +16,7 @@ const francs = (price: number | null | undefined) => (price == null ? 'prix à c
 // Voice assistant, as soon as it opens.
 export const MIC_PROMPT = 'Assistant vocal SIRA. Touche le micro et dis où tu vas.';
 
-// Results of a search: how many ways, and the cheapest one.
+// Results of a search: the ways shown on screen (Coulé, Debout, Suspendu), and the cheapest one.
 export function resultsSpeech(search: JourneySearch) {
   const { journeys } = search;
   if (!journeys.length) return null;
@@ -27,10 +28,15 @@ export function resultsSpeech(search: JourneySearch) {
       ? `À cette heure, les bus, gbakas et wôrô-wôrô ne roulent plus : je te propose seulement le taxi, ${figures}.`
       : `Pour ce trajet, je n'ai trouvé que le taxi : ${figures}.`;
   }
-  const cheapest = [...collective].sort((a, b) => (a.price ?? 1e9) - (b.price ?? 1e9))[0];
-  const count = journeys.length;
-  return `J'ai trouvé ${count} façon${count > 1 ? 's' : ''} d'aller à ${search.arrival.name}. `
-    + `La moins chère : ${spokenJourney(cheapest)}, ${francs(cheapest.price)}, ${minutes(cheapest.duration)}.`;
+  const ways = shownWays(search);
+  // « La moins chère » is the Coulé block when it is shown; without blocks (older server), the cheapest of all.
+  const coule = ways.find((way) => way.label === 'Coulé')?.journey;
+  const cheapest = coule && collective.includes(coule) ? coule : [...collective].sort((a, b) => (a.price ?? 1e9) - (b.price ?? 1e9))[0];
+  const found = ways.length > 1
+    ? `J'ai trouvé ${ways.length} façons d'aller à ${search.arrival.name} : ${andList(ways.map((way) => way.label))}. `
+    : ways.length === 1 ? `J'ai trouvé une façon d'aller à ${search.arrival.name}. `
+    : `J'ai trouvé ${journeys.length} façon${journeys.length > 1 ? 's' : ''} d'aller à ${search.arrival.name}. `;
+  return `${found}La moins chère : ${spokenJourney(cheapest)}, ${francs(cheapest.price)}, ${minutes(cheapest.duration)}.`;
 }
 
 export const SEARCH_ERRORS = {
