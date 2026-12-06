@@ -43,27 +43,24 @@ export default function InfoSettingsScreen() {
       onPress: () =>
         Alert.alert(
           "Conditions d'utilisation",
-          "Consulte l'ensemble des conditions générales et règles d'utilisation de la plateforme SIRA."
+          'SIRA est en phase de test : durées et prix sont des estimations, à vérifier sur place.\nTes signalements sont anonymes et visibles par tous les voyageurs : n’y écris ni nom ni numéro de téléphone.'
         ),
     },
     {
       id: 'privacy',
       title: 'Politique de confidentialité',
       subtitle: 'Comment nous protégeons tes données',
-      onPress: () =>
-        Alert.alert(
-          'Politique de confidentialité',
-          'SIRA s’engage à protéger tes données personnelles et ta vie privée conformément aux réglementations en vigueur.'
-        ),
+      onPress: () => router.push('/privacy'),
     },
     {
+      // Pas d'adresse ni de numéro tant que l'équipe n'en a pas ouvert un : seulement ce qui marche dans l'appli.
       id: 'contact',
       title: 'Nous contacter',
       subtitle: "Besoin d'aide ou une question ?",
       onPress: () =>
         Alert.alert(
           'Nous contacter',
-          'Notre équipe support est à ta disposition 7 j/7.\nE-mail : support@sira.ci\nTél. : +225 07 00 00 00 00'
+          'Pose ta question à SIRA dans « Discuter avec SIRA ». Un souci sur la route ? Signale-le : les autres voyageurs en profitent.'
         ),
     },
   ];
