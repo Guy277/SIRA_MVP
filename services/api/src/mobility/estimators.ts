@@ -97,10 +97,13 @@ const SOTRA_FARES: Record<string, number> = {
   "712": 500, "713": 500, "715": 500, "716": 500, "717": 500, "718": 500, "719": 500, "720": 500, "721": 500, "726": 500, "727": 500, "728": 500, "729": 500, "730": 500, "731": 500, "732": 500, "733": 500, "770": 500, "771": 500, "772": 500, "773": 500, "775": 500, "776": 500,
 };
 
-export const estimateFare = (mode: SiraTransportMode, distanceKm: number, lineId?: string): Estimate => {
+// lineCode : le numéro écrit sur le bus (« 702 »), pas l'identifiant interne de la ligne (« Line:relation:… ») :
+// SOTRA_FARES est rangé par numéro.
+export const estimateFare = (mode: SiraTransportMode, distanceKm: number, lineCode?: string): Estimate => {
   if (mode === "sotra" || mode === "boat") {
-    if (lineId && SOTRA_FARES[lineId]) {
-      return { value: SOTRA_FARES[lineId], p50: SOTRA_FARES[lineId], p90: SOTRA_FARES[lineId], method: "official_fare_2024", confidence: 1.0 };
+    const official = lineCode ? SOTRA_FARES[lineCode.trim()] : undefined;
+    if (official) {
+      return { value: official, p50: official, p90: official, method: "official_fare_2024", confidence: 1.0 };
     }
     const defaultVal = mode === "boat" ? 500 : 200;
     return { value: defaultVal, p50: defaultVal, p90: defaultVal, method: "official_fare_2024", confidence: 0.9 };

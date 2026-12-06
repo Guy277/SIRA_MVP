@@ -317,7 +317,7 @@ export class TransportGraph {
       }
     }
     for (const leg of legs) {
-      leg.distanceKm = Number(leg.distanceKm.toFixed(2)); const price = estimateFare(leg.mode, leg.distanceKm, leg.lineId);
+      leg.distanceKm = Number(leg.distanceKm.toFixed(2)); const price = estimateFare(leg.mode, leg.distanceKm, leg.code);
       leg.durationMinutes = Math.max(1, Math.round(leg.durationMinutes));
       leg.durationP90 = Math.max(2, Math.round(leg.durationP90));
       leg.price = price.value; leg.priceP90 = price.p90; leg.priceMethod = price.method; leg.priceConfidence = price.confidence;
@@ -441,7 +441,7 @@ export class TransportGraph {
       graph.lineEdge.forEach((edge, line) => {
         lineOpen[line] = isServiceOpen(edge.openingHours, date) ? 1 : 0;
         wait[line] = estimateWait(edge.mode, edge.frequency, edge.frequencyExceptions, date).value;
-        if (cheap) fare[line] = estimateFare(edge.mode, 5, edge.lineId).value / 100 * 3.5;
+        if (cheap) fare[line] = estimateFare(edge.mode, 5, edge.code).value / 100 * 3.5;
       });
       const pairs = new Map<number, { from: number; to: number; ride: number; board: number }>();
       for (let from = 0; from < nodes; from += 1) {

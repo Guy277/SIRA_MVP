@@ -71,6 +71,21 @@ test("les durées de marche et de transport restent des estimations bornées", (
   assert.ok(fare.p90 >= fare.value);
 });
 
+test("le prix SOTRA vient du numéro du bus, pas de l'identifiant interne de la ligne", () => {
+  assert.equal(estimateFare("sotra", 5, "702").value, 300);  // Wibus
+  assert.equal(estimateFare("sotra", 5, "610").value, 250);
+  assert.equal(estimateFare("sotra", 5, "206").value, 500);  // Express
+  assert.equal(estimateFare("sotra", 5, "52").value, 200);   // pas dans la liste : tarif de base
+  assert.equal(estimateFare("sotra", 5, "Line:relation:10237485").value, 200);
+  const graph = new TransportGraph([{
+    properties: { line_id: "Line:relation:10237485", code: "702", name: "bus 702", operator: "SOTRA", network: "Wibus", sira_mode: "SOTRA_BUS", frequency: "10" },
+    geometry: { type: "LineString", coordinates: [[-4, 5], [-3.98, 5]] },
+  }]);
+  const route = graph.route({ lon: -4, lat: 5 }, { lon: -3.98, lat: 5 }, "balanced", { maxAccessDistanceM: 100, maxTransferDistanceM: 200, serviceDate: new Date("2026-09-01T12:00:00Z") });
+  assert.ok(route);
+  assert.equal(route.legs[0].price, 300);
+});
+
 test("Valhalla fournit la géométrie piétonne réellement affichable", async () => {
   const originalFetch = global.fetch;
   global.fetch = async () => ({
